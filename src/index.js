@@ -45,7 +45,7 @@ program
   .argument('[urls...]', 'album or direct media URLs')
   .option('-i, --input <file>', 'path to a text file containing URLs (one per line, # starts a comment)')
   .option('-o, --output <dir>', 'output directory', './downloads')
-  .option('-c, --concurrency <n>', 'number of concurrent downloads', '4')
+  .option('-c, --concurrency <n>', 'number of concurrent downloads (at most 2 per Bunkr server)', '4')
   .option('-f, --filter <pattern>', 'only download files whose name (or URL) matches this substring or /RegExp/')
   .option('-F, --filter-file <file>', 'filter file: one pattern per line (a file passes if any pattern matches)')
   .option('--invert', 'invert the name filter (exclude matching files)')

@@ -107,7 +107,7 @@ Then:
 2. The grid fills with thumbnail cards. Click a card to toggle it; **Shift+click** selects a range; **Select all** toggles everything visible.
 3. Narrow the grid with the type filter (Images / Videos / Other), the name filter, and the sort menu if needed.
 4. Click the **Save to** chip in the dock and choose a directory.
-5. Adjust **Parallel** downloads with − / + if needed (default 4).
+5. Adjust **Parallel** downloads with − / + if needed (default 4). Bunkr serves at most 2 downloads at a time per storage server, so files on one server go two at a time; a higher number helps when files sit on different servers.
 6. (Optional) Turn on **Check disk** in the toolbar — the app scans `<output>/<album-name>/` on your machine only, marks complete/broken files, and selects missing/broken ones. Use **Select missing / broken** anytime to re-apply that selection, and **Hide on disk** to hide complete files.
 7. (Optional) **Settings → Re-download size mismatches** controls whether files tagged Size mismatch are re-downloaded. **Select mismatches** in the toolbar picks only those files.
 8. (Optional) **Settings → Name cipher**: turn it on, type the word to hide, and either type a replacement or click **Random**. The album folder and created file names use the replacement (case-insensitive substring). Check disk looks in the ciphered folder.

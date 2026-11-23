@@ -272,3 +272,105 @@ test('full chain: file page → API → signature → CDN download', async () =>
     rmDir(dir);
   }
 });
+
+/** A file server that answers slowly and records how many requests it serves at once. */
+async function slowServer(ms = 60) {
+  const stats = { active: 0, peak: 0 };
+  const srv = await fileServer({}, {
+    onRequest: (_req, res) => {
+      stats.active++;
+      stats.peak = Math.max(stats.peak, stats.active);
+      res.writeHead(200, { 'content-length': 100, 'content-type': 'application/octet-stream' });
+      setTimeout(() => { stats.active--; res.end(bytes(100, 1)); }, ms);
+      return true;
+    },
+  });
+  return { srv, stats };
+}
+
+const numbered = (n, base) => Array.from({ length: n }, (_, i) => ({ pageUrl: `${base}/f/${i}`, fileName: `${i}.bin` }));
+
+test('one CDN server gets at most two parallel downloads; resolves stay at two', async () => {
+  const { srv, stats } = await slowServer();
+  const dir = tmpDir();
+  let resolving = 0;
+  let resolvePeak = 0;
+  try {
+    const results = await runDownload({
+      albumDir: dir,
+      files: numbered(10, srv.base),
+      concurrency: 8,
+      resolve: async (pageUrl) => {
+        resolving++;
+        resolvePeak = Math.max(resolvePeak, resolving);
+        await new Promise((r) => setTimeout(r, 5));
+        resolving--;
+        return { url: `${srv.base}/${pageUrl.split('/').pop()}` };
+      },
+    });
+    assert.ok(results.every((r) => r.ok));
+    assert.equal(stats.peak, 2, 'Bunkr answers 503 to a third connection');
+    assert.ok(resolvePeak <= 2, `at most two resolves at once, saw ${resolvePeak}`);
+  } finally {
+    await srv.close();
+    rmDir(dir);
+  }
+});
+
+test('files on different CDN servers download in parallel up to `concurrency`', async () => {
+  const a = await slowServer();
+  const b = await slowServer();
+  const dir = tmpDir();
+  let active = 0;
+  let peak = 0;
+  try {
+    const files = numbered(12, 'http://page');
+    const results = await runDownload({
+      albumDir: dir,
+      files,
+      concurrency: 4,
+      onEvent: (e) => {
+        if (e.stage === 'downloading') peak = Math.max(peak, ++active);
+        if (e.stage === 'done' || e.stage === 'failed') active--;
+      },
+      resolve: async (pageUrl) => {
+        const n = Number(pageUrl.split('/').pop());
+        return { url: `${(n % 2 ? a : b).srv.base}/${n}` };
+      },
+    });
+    assert.ok(results.every((r) => r.ok));
+    assert.equal(a.stats.peak, 2);
+    assert.equal(b.stats.peak, 2);
+    assert.equal(peak, 4, 'two servers x two downloads');
+  } finally {
+    await a.srv.close();
+    await b.srv.close();
+    rmDir(dir);
+  }
+});
+
+test('a signed link about to expire is resolved again before the download', async () => {
+  const { srv } = await slowServer(5);
+  const dir = tmpDir();
+  const calls = new Map();
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const results = await runDownload({
+      albumDir: dir,
+      files: numbered(2, srv.base),
+      resolve: async (pageUrl) => {
+        const n = pageUrl.split('/').pop();
+        calls.set(n, (calls.get(n) || 0) + 1);
+        // File 0 first gets a link with one minute left, file 1 a fresh two-hour link.
+        const ex = n === '0' && calls.get(n) === 1 ? now + 60 : now + 7200;
+        return { url: `${srv.base}/${n}?token=t&ex=${ex}` };
+      },
+    });
+    assert.ok(results.every((r) => r.ok));
+    assert.equal(calls.get('0'), 2);
+    assert.equal(calls.get('1'), 1);
+  } finally {
+    await srv.close();
+    rmDir(dir);
+  }
+});

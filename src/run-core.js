@@ -9,7 +9,7 @@ import pLimit from 'p-limit';
 import { resolveMediaUrl, sanitize } from './parser.js';
 import { shouldSkipLocal } from './local-core.js';
 import { cipherFileName } from './name-cipher.js';
-import { isAbortError, sleep } from './net-core.js';
+import { abortError, isAbortError, sleep } from './net-core.js';
 
 /**
  * @typedef {object} RunIo
@@ -36,6 +36,34 @@ export function filenameFromUrl(url) {
   } catch {
     return base;
   }
+}
+
+/**
+ * Parallel downloads allowed per CDN server. Bunkr's servers answer 503 to a third
+ * connection from the same IP and let it in again as soon as one closes (checked 2026-11-23).
+ */
+export const PER_HOST_LIMIT = 2;
+
+/** How many files may resolve their links ahead of a free download slot. */
+const RESOLVE_AHEAD = 2;
+
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+}
+
+/** True when a signed CDN link (`ex` = expiry, Unix seconds) has less than 10 minutes left. */
+function expiresSoon(url) {
+  let ex = 0;
+  try {
+    ex = Number(new URL(url).searchParams.get('ex')) || 0;
+  } catch {
+    return false;
+  }
+  return ex > 0 && ex * 1000 - Date.now() < 10 * 60_000;
 }
 
 /**
@@ -82,6 +110,7 @@ function uniqueDest(io, albumDir, name, taken) {
  * @param {number} [opts.retryBaseMs=800]
  * @param {'backoff'|'skip'} [opts.maintenanceStrategy='backoff']
  * @param {number[]} [opts.maintenanceDelaysMs]
+ * @param {number} [opts.perHostLimit=PER_HOST_LIMIT]  parallel downloads per CDN server
  * @param {(pageUrl: string, referer: string, o: { signal?: AbortSignal }) => Promise<string|{url: string, filename?: string}>} [opts.resolve]
  * @returns {Promise<Array<{ url: string, ok: boolean, dest?: string, skipped?: boolean, stopped?: boolean, error?: string, reason?: string }>>}
  */
@@ -101,11 +130,21 @@ export async function runDownloadWith({
   retryBaseMs = 800,
   maintenanceStrategy = 'backoff',
   maintenanceDelaysMs = [120_000, 300_000, 600_000],
+  perHostLimit = PER_HOST_LIMIT,
   resolve = resolveMediaUrl,
 }) {
   await io.ensureDir(albumDir);
   const resolveLimit = pLimit(Math.min(2, concurrency));
   const downloadLimit = pLimit(concurrency);
+  // Files in progress: downloading, or resolved and waiting for a slot. The extra room lets
+  // the next links resolve while the current files download, so there is no pause between them.
+  const inFlight = pLimit(concurrency + RESOLVE_AHEAD);
+  const hostLimits = new Map();
+  const hostLimit = (url) => {
+    const host = hostOf(url);
+    if (!hostLimits.has(host)) hostLimits.set(host, pLimit(Math.max(1, perHostLimit)));
+    return hostLimits.get(host);
+  };
 
   const total = files.length;
   const counters = { completed: 0, failed: 0, skipped: 0 };
@@ -129,14 +168,23 @@ export async function runDownloadWith({
     return result;
   };
 
+  // Each file resolves its link (at most two resolves at once), then waits for a slot on its
+  // CDN server and a slot in the overall pool. A link that is close to expiring after the
+  // wait is resolved again.
   const tasks = files.map((file, index) =>
-    resolveLimit(async () => {
+    inFlight(async () => {
       if (signal?.aborted) return { url: file.pageUrl, ok: false, stopped: true };
 
-      emit(index, file, 'resolving');
+      const resolveNow = () =>
+        resolveLimit(() => {
+          if (signal?.aborted) throw abortError();
+          emit(index, file, 'resolving');
+          return resolveWithMaintenance();
+        });
+
       let resolved;
       try {
-        resolved = await resolveWithMaintenance();
+        resolved = await resolveNow();
       } catch (e) {
         if (signal?.aborted || isAbortError(e)) return { url: file.pageUrl, ok: false, stopped: true };
         const r = settle(index, file, { url: file.pageUrl, ok: false, error: e.message });
@@ -161,12 +209,16 @@ export async function runDownloadWith({
         }
       }
 
-      const directUrl = typeof resolved === 'string' ? resolved : resolved.url;
+      let directUrl = typeof resolved === 'string' ? resolved : resolved.url;
       const resolvedName = typeof resolved === 'object' && resolved.filename ? resolved.filename : '';
 
-      return downloadLimit(async () => {
+      return hostLimit(directUrl)(() => downloadLimit(async () => {
         if (signal?.aborted) return { url: file.pageUrl, ok: false, stopped: true };
         try {
+          if (!file.direct && expiresSoon(directUrl)) {
+            const again = await resolveNow();
+            directUrl = typeof again === 'string' ? again : again.url;
+          }
           const wanted = cipherFileName(
             sanitize(resolvedName || file.fileName || filenameFromUrl(directUrl) || 'unknown'),
             nameRules
@@ -209,7 +261,7 @@ export async function runDownloadWith({
           emit(index, file, 'failed', { error: e.message });
           return r;
         }
-      });
+      }));
     })
   );
 
