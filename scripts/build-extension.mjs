@@ -61,7 +61,7 @@ export async function buildExtension({ outDir = r('dist', 'extension'), minify =
     plugins: [browserPlatform],
   });
 
-  for (const f of ['app.js', 'app.css', 'theme-boot.js']) {
+  for (const f of ['app.js', 'app.css', 'theme-boot.js', 'app-icon.png']) {
     fs.copyFileSync(r('electron', 'ui', f), path.join(outDir, f));
   }
   fs.writeFileSync(path.join(outDir, 'app.html'), patchHtml(fs.readFileSync(r('electron', 'ui', 'index.html'), 'utf8')));

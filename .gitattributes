@@ -1,5 +1,6 @@
 # Keep LF line endings in the repository on every platform.
 * text=auto eol=lf
+*.bat text eol=crlf
 *.png binary
 *.ico binary
 *.exe binary

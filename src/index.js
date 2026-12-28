@@ -3,13 +3,15 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Command, Option } from 'commander';
 import { fetchAlbumMeta, isAlbumUrl, isFilePageUrl, isMediaUrl, setParserDebug } from './parser.js';
+import { openDuplicateIndex } from './duplicates-node.js';
+import { duplicateStats } from './duplicates.js';
 import { downloadAlbum, ensureDir } from './downloader.js';
 import { Logger, ensureLogWritable } from './logger.js';
-import { randomCipherToken, cipherAlbumName } from './name-cipher.js';
+import { randomCipherToken } from './name-cipher.js';
 import { buildFileFilter, parseExtList, parseSize, parseUrlList, regexOrSubstring } from './filters.js';
 import { setNetworkOptions } from './net.js';
 import { checkDiskSpace } from './disk.js';
-import { analyzeAlbumFiles } from './local-index.js';
+import { albumOutputPath, analyzeAlbumFiles } from './local-index.js';
 import {
   searchAlbums,
   DEFAULT_SEARCH_HOST,
@@ -45,6 +47,7 @@ program
   .argument('[urls...]', 'album or direct media URLs')
   .option('-i, --input <file>', 'path to a text file containing URLs (one per line, # starts a comment)')
   .option('-o, --output <dir>', 'output directory', './downloads')
+  .option('--flat', 'save files directly in the output directory, without album subfolders')
   .option('-c, --concurrency <n>', 'number of concurrent downloads (at most 2 per Bunkr server)', '4')
   .option('-f, --filter <pattern>', 'only download files whose name (or URL) matches this substring or /RegExp/')
   .option('-F, --filter-file <file>', 'filter file: one pattern per line (a file passes if any pattern matches)')
@@ -66,9 +69,11 @@ program
   .option('--error-log <file>', 'path to append URLs that fail (default: <output>/errors.log)')
   .option(
     '-s, --skip-existing',
-    'skip files already present in the album folder that look complete (local-only check; re-downloads empty, size-mismatched, or corrupt files)',
+    'skip files already present in the destination folder that look complete (local-only check; re-downloads empty, size-mismatched, or corrupt files)',
     false
   )
+  .option('--global-duplicates', 'skip duplicates across albums by ID or sampled content (Node 22.13+)')
+  .option('--duplicate-folder <dir>', 'extra folder to index recursively (repeatable)', (dir, dirs) => [...dirs, path.resolve(dir)], [])
   .option('--no-magic', 'with --skip-existing, skip media magic-byte integrity sniff')
   .option(
     '--ignore-size-mismatch',
@@ -153,6 +158,7 @@ program
     }
 
     logger.info(`Output dir   : ${output}`);
+    if (opts.flat) logger.info('Output layout: files directly in the output directory');
     logger.info(`Concurrency  : ${concurrency} (retries: ${maxRetries})`);
     if (!dryRun) logger.info(`Error log    : ${errorLogPath}`);
     logger.info(`Skip existing: ${skipExisting ? `on (magic=${checkMagic}, mismatch=${redownloadMismatch ? 'redownload' : 'skip'})` : 'off'}`);
@@ -192,6 +198,13 @@ program
     const exportUrls = [];
     const allResults = [];
 
+    let duplicates;
+    if (!dryRun && opts.globalDuplicates) {
+      duplicates = await openDuplicateIndex(path.join(output, '.duplicates.sqlite'));
+      await duplicates.scan([output, ...opts.duplicateFolder], abort.signal);
+      for (const warning of duplicates.warnings.splice(0)) logger.warn(warning);
+    }
+
     /** Shared per-album flow: filter → export / dry-run → disk check → download. */
     const processAlbum = async (album) => {
       const files = fileFilter ? album.files.filter((f) => fileFilter(f)) : album.files;
@@ -201,7 +214,7 @@ program
       const knownBytes = files.reduce((n, f) => n + (f.sizeBytes || 0), 0);
 
       if (dryRun) {
-        await printDryRun(album, files, { output, nameRules, checkMagic, skipExisting });
+        await printDryRun(album, files, { output, nameRules, checkMagic, skipExisting, flatOutput: opts.flat, globalDuplicates: opts.globalDuplicates });
         if (opts.diskCheck !== false) {
           const disk = await checkDiskSpace(output, knownBytes);
           if (!disk.ok) logger.warn(`Not enough free space: need ${fmtBytes(knownBytes)}, free ${fmtBytes(disk.free)}`);
@@ -222,8 +235,10 @@ program
       const results = await downloadAlbum({
         album: { ...album, files },
         outputDir: output,
+        flatOutput: opts.flat,
         concurrency,
         logger,
+        duplicates,
         skipExisting,
         checkMagic,
         redownloadMismatch,
@@ -277,6 +292,12 @@ program
       return;
     }
 
+    if (duplicates) {
+      duplicates.close();
+      for (const warning of new Set(duplicates.warnings)) logger.warn(warning);
+      const stats = duplicateStats(allResults);
+      logger.info(`Global duplicates: ${stats.duplicates}, avoided writes: ${fmtBytes(stats.savedBytes)}, estimated traffic saved: ${fmtBytes(Math.max(0, stats.savedTraffic))}`);
+    }
     const stopped = allResults.filter((r) => r.stopped).length;
     const real = allResults.filter((r) => !r.stopped);
     const ok = real.filter((r) => r.ok).length;
@@ -296,11 +317,11 @@ program
     if (interrupted) process.exitCode = 130;
   });
 
-async function printDryRun(album, files, { output, nameRules, checkMagic, skipExisting }) {
+async function printDryRun(album, files, { output, nameRules, checkMagic, skipExisting, flatOutput, globalDuplicates }) {
   let statusByUrl = new Map();
   if (skipExisting) {
-    const albumDir = path.join(output, cipherAlbumName(album.albumName, nameRules));
-    const analysis = await analyzeAlbumFiles(albumDir, files, { checkMagic, nameRules });
+    const albumDir = albumOutputPath(output, album.albumName, nameRules, flatOutput);
+    const analysis = await analyzeAlbumFiles(albumDir, files, { checkMagic, nameRules, requireContentMatch: flatOutput && globalDuplicates });
     statusByUrl = new Map(analysis.results.map((r) => [r.pageUrl, r.status]));
   }
   let total = 0;

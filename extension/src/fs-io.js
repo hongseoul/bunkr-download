@@ -48,9 +48,10 @@ const isMissing = (e) => e?.name === 'NotFoundError' || e?.name === 'TypeMismatc
 /**
  * @param {object} deps
  * @param {(label: string) => Promise<FileSystemDirectoryHandle>} deps.getRoot  folder for a label
- * @param {{ has: (p: string) => Promise<boolean>, set: (p: string) => Promise<void>, delete: (p: string) => Promise<void> }} deps.partials
+ * @param {{ has: (p: string) => Promise<boolean>, getSource: (p: string, file: File) => Promise<string|undefined>, set: (p: string, source?: string, file?: File) => Promise<void>, delete: (p: string) => Promise<void> }} deps.partials
  */
 export function createFsIo({ getRoot, partials }) {
+  const reservedFlatPaths = new Set();
   async function dirAt(segments, { create }) {
     let dir = await getRoot(segments[0]);
     for (const seg of segments.slice(1)) dir = await dir.getDirectoryHandle(seg, { create });
@@ -66,6 +67,29 @@ export function createFsIo({ getRoot, partials }) {
 
   async function ensureDir(p) {
     await dirAt(String(p).split('/').filter(Boolean), { create: true });
+  }
+
+  async function flatTarget(dir, name, dest, sourceKey) {
+    try {
+      const file = await (await dir.getFileHandle(name)).getFile();
+      const owned = await partials.getSource(dest, file) === sourceKey;
+      return { available: owned, owned };
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+      return { available: error.name === 'NotFoundError', owned: false };
+    }
+  }
+
+  async function withFlatNameLock(key, transfer) {
+    if (reservedFlatPaths.has(key)) return null;
+    reservedFlatPaths.add(key);
+    try {
+      const locks = globalThis.navigator?.locks;
+      if (locks) return await locks.request(`bunkr-download:${key}`, { ifAvailable: true }, lock => lock ? transfer() : null);
+      return await transfer();
+    } finally {
+      reservedFlatPaths.delete(key);
+    }
   }
 
   async function sizeIn(dir, name) {
@@ -110,11 +134,12 @@ export function createFsIo({ getRoot, partials }) {
   }
 
   async function attempt(p, allowRange = true) {
-    const { url, dest, referer, onProgress, signal, expectedSize } = p;
+    const { url, dest, referer, onProgress, signal, expectedSize, flatOutput, sourceKey } = p;
     const { dir, name } = await locate(dest, { create: true });
 
     let existing = 0;
-    if (allowRange && (await partials.has(dest))) {
+    const isOwnPartial = flatOutput ? (await flatTarget(dir, name, dest, sourceKey)).owned : await partials.has(dest);
+    if (allowRange && isOwnPartial) {
       existing = await sizeIn(dir, name);
       if (existing > 0 && expectedSize > 0 && existing > expectedSize) existing = 0;
     }
@@ -164,6 +189,18 @@ export function createFsIo({ getRoot, partials }) {
     const length = res.headers.get('content-encoding') ? 0 : Number(res.headers.get('content-length')) || 0;
     const total = length > 0 ? existing + length : expectedSize;
 
+    if (flatOutput) {
+      // Recheck a free name before writing in case something appeared during the request.
+      const target = await flatTarget(dir, name, dest, sourceKey);
+      if (!target.available) {
+        await drop();
+        throw Object.assign(new Error(`File already exists: ${dest}`), { code: 'EEXIST' });
+      }
+      if (append && !target.owned) {
+        await drop();
+        return attempt(p, false);
+      }
+    }
     await partials.set(dest);
     const handle = await dir.getFileHandle(name, { create: true });
     const writable = await handle.createWritable({ keepExistingData: append });
@@ -188,6 +225,7 @@ export function createFsIo({ getRoot, partials }) {
     // Commit what arrived, so Stop or a dropped connection resumes from here.
     try {
       await writable.close();
+      if (flatOutput) await partials.set(dest, sourceKey, await handle.getFile());
     } catch (e) {
       // After a complete transfer this is Chrome refusing the file (e.g. a blocked type):
       // retrying cannot help, so say so instead of reporting a short download.
@@ -204,11 +242,29 @@ export function createFsIo({ getRoot, partials }) {
    * Download one file to `dest` (same contract as downloader.js downloadFile).
    * @returns {Promise<string>} the path written
    */
-  function downloadFile({ url, dest, referer, onProgress, onRetry, signal, maxRetries = 5, retryBaseMs = 800, expectedSize = 0 }) {
-    return retry(
-      () => attempt({ url, dest, referer, onProgress, signal, expectedSize }),
+  async function downloadFile({ url, dest, referer, onProgress, onRetry, signal, maxRetries = 5, retryBaseMs = 800, expectedSize = 0, flatOutput = false, sourceKey = url }) {
+    const transfer = (target) => retry(
+      () => attempt({ url, dest: target, referer, onProgress, signal, expectedSize, flatOutput, sourceKey }),
       { max: maxRetries, baseMs: retryBaseMs, signal, onRetry }
     );
+    if (!flatOutput) return transfer(dest);
+    const { dir, name } = await locate(dest, { create: true });
+    const ext = extname(name);
+    const prefix = ext ? dest.slice(0, -ext.length) : dest;
+    for (let n = 0; ; n++) {
+      signal?.throwIfAborted();
+      const candidate = n ? `${prefix} (${n})${ext}` : dest;
+      const result = await withFlatNameLock(candidate.toLowerCase(), async () => {
+        if (!(await flatTarget(dir, basename(candidate), candidate, sourceKey)).available) return null;
+        try {
+          return await transfer(candidate);
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          return null;
+        }
+      });
+      if (result) return result;
+    }
   }
 
   /** Append text to a file, creating it (errors.log). */
@@ -226,7 +282,7 @@ export function createFsIo({ getRoot, partials }) {
    * Match album files against the album folder (Check disk), like local-index.js
    * analyzeAlbumFiles. Reads only the chosen folder.
    */
-  async function analyzeAlbumFiles(albumDir, files, { checkMagic = true, nameRules = [], sizeTolerance = 0 } = {}) {
+  async function analyzeAlbumFiles(albumDir, files, { checkMagic = true, nameRules = [], sizeTolerance = 0, requireContentMatch = false } = {}) {
     const index = new Map();
     let physical = 0;
     let dir = null;
@@ -261,6 +317,7 @@ export function createFsIo({ getRoot, partials }) {
             expectedSize: f.sizeBytes || 0,
             checkMagic,
             sizeTolerance,
+            requireContentMatch,
             readHeader: async (l, n) => new Uint8Array(await l.file.slice(0, n).arrayBuffer()),
           });
       }

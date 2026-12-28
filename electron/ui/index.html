@@ -8,6 +8,7 @@
       content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self';"
     />
     <title>bunkr-download</title>
+    <link rel="icon" type="image/png" href="app-icon.png" />
     <script src="theme-boot.js"></script>
     <link rel="stylesheet" href="app.css" />
   </head>
@@ -296,6 +297,11 @@
                   <span id="outputDir" class="path-chip-value empty">Choose a folder…</span>
                 </span>
               </button>
+              <label class="switch" title="Save files in the selected folder without creating a folder for the album">
+                <input type="checkbox" id="flatOutput" />
+                <span class="switch-track" aria-hidden="true"></span>
+                <span class="switch-label">Save files directly</span>
+              </label>
               <button id="openFolderBtn" class="btn btn-quiet btn-lg" type="button" data-desktop-only hidden title="Open this album’s folder in the file manager">
                 <svg class="i"><use href="#i-folder-open" /></svg>Open folder
               </button>
@@ -427,6 +433,11 @@
                       <span id="queueOutputDir" class="path-chip-value empty">Choose a folder…</span>
                     </span>
                   </button>
+                  <label class="switch" title="Save new queued albums directly in the selected folder without creating album folders">
+                    <input type="checkbox" id="queueFlatOutput" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                    <span class="switch-label">Save files directly</span>
+                  </label>
                   <div class="panel-actions">
                     <button type="submit" class="btn btn-sm"><svg class="i"><use href="#i-plus" /></svg>Add to queue</button>
                     <button type="button" id="queueAddStartBtn" class="btn btn-sm btn-accent">Add &amp; start</button>
@@ -706,6 +717,30 @@
                     <input type="checkbox" id="setDiskCheck" checked />
                     <span class="switch-track" aria-hidden="true"></span>
                   </label>
+                </div>
+              </section>
+
+              <section class="settings-group">
+                <h2 class="settings-title">Global duplicates</h2>
+                <div class="setting-row">
+                  <div class="setting-text">
+                    <strong>Skip duplicates across albums</strong>
+                    <span>Search the download folder and extra folders recursively. Skip matching Bunkr IDs or files with the same size and five matching samples. Changes outside those samples can be missed.</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="globalDuplicates" aria-label="Skip duplicates across albums" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+                <div id="duplicateOptions" hidden>
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <strong>Extra folders</strong>
+                      <span>Scanned at download time. Paths and fingerprints stay on this device.</span>
+                    </div>
+                    <button type="button" class="btn btn-sm" id="addDuplicateFolder">Add folder</button>
+                  </div>
+                  <div id="duplicateFolders"></div>
                 </div>
               </section>
 

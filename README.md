@@ -44,7 +44,7 @@ The pictures are recorded from the real app against a local demo album of genera
 - **Stop and resume** — **Stop** interrupts the download but keeps partial `.part` files; the next Download continues them with an HTTP Range request instead of starting over. After a run, **Retry failed** downloads only the files that failed.
 - **Extension and size filters** in the album toolbar (`jpg, mp4`, min `2M`, max `1.5G`). Files of unknown size or extension are never hidden by them.
 - **Downloads settings** — retries per file, speed limit (MB/s), proxy (`http://`, `https://`, `socks5://`), what to do while Bunkr is under maintenance, and a free-disk-space check before starting.
-- Files saved to `<output>/<album-name>/`; two different files with the same name become `name.ext` and `name (1).ext` instead of overwriting each other.
+- Files saved to `<output>/<album-name>/` by default, or directly to `<output>/` with **Save files directly**. Two files with the same name within one album become `name.ext` and `name (1).ext`.
 - Failed URLs are appended to `<output>/errors.log`.
 
 ### CLI
@@ -60,7 +60,7 @@ The pictures are recorded from the real app against a local demo album of genera
 - **Ctrl+C** stops cleanly and keeps partial files for the next run.
 - **Custom download location** with `--output`.
 - **Progress indication** per file (byte-level progress bars) plus summary counts.
-- **Organized storage** — album files are saved under `<output>/<album-name>/`.
+- **Organized storage** — album files are saved under `<output>/<album-name>/`, or directly in `<output>/` with `--flat`.
 - **Error logging** — failed URLs are appended to `<output>/errors.log` (or a custom `--error-log`).
 - **Album search** — `search <words>` lists matching albums (title, file count, URL); `--urls` prints only URLs for an `--input` file.
 
@@ -81,7 +81,7 @@ npm install
 npm run dist          # → dist/bunkr-download-<version>-portable.exe
 ```
 
-The portable build is not code-signed, so Windows SmartScreen may warn on first launch. It also uses the default Electron icon until an application icon is added.
+The portable build is not code-signed, so Windows SmartScreen may warn on first launch.
 
 ### Develop
 
@@ -99,6 +99,8 @@ npm run readme-media  # re-record the README GIF and screenshots in assets/
 npm start
 ```
 
+On Windows, you can also double-click `start.bat` in the project folder after running `npm install`.
+
 The window has a sidebar (**Album**, **Search**, **Queue**, **Saved**, **Settings**), the album link field at the top, and a dock at the bottom of the Album screen with the folder, parallel downloads and the Download button.
 
 Then:
@@ -106,9 +108,9 @@ Then:
    - Don't have a link? Open **Search** (or press `Ctrl+K`, or just type an album name into the link field) and search album titles. Pick a match mode, sort and page size; click a result (or **Open**) to load it. The queue and star buttons on a result add it to the queue or to Saved. The search site can be changed in **Settings → Album search** if it moves to a new domain.
 2. The grid fills with thumbnail cards. Click a card to toggle it; **Shift+click** selects a range; **Select all** toggles everything visible.
 3. Narrow the grid with the type filter (Images / Videos / Other), the name filter, and the sort menu if needed.
-4. Click the **Save to** chip in the dock and choose a directory.
+4. Click the **Save to** chip in the dock and choose a directory. To add files to an existing folder, turn on **Save files directly** next to the folder picker. The app remembers this choice.
 5. Adjust **Parallel** downloads with − / + if needed (default 4). Bunkr serves at most 2 downloads at a time per storage server, so files on one server go two at a time; a higher number helps when files sit on different servers.
-6. (Optional) Turn on **Check disk** in the toolbar — the app scans `<output>/<album-name>/` on your machine only, marks complete/broken files, and selects missing/broken ones. Use **Select missing / broken** anytime to re-apply that selection, and **Hide on disk** to hide complete files.
+6. (Optional) Turn on **Check disk** in the toolbar — the app scans the actual destination folder on your machine only, marks complete/broken files, and selects missing/broken ones. Use **Select missing / broken** anytime to re-apply that selection, and **Hide on disk** to hide complete files. With **Save files directly**, an existing file is preserved and new downloads with the same name receive a numbered suffix. If **Global duplicates** is also enabled, same-name files stay selected for content verification before downloading.
 7. (Optional) **Settings → Re-download size mismatches** controls whether files tagged Size mismatch are re-downloaded. **Select mismatches** in the toolbar picks only those files.
 8. (Optional) **Settings → Name cipher**: turn it on, type the word to hide, and either type a replacement or click **Random**. The album folder and created file names use the replacement (case-insensitive substring). Check disk looks in the ciphered folder.
 9. Click **Save** in the album header to bookmark the URL. Open **Saved** to load, add notes, queue, or remove bookmarks.
@@ -117,6 +119,7 @@ Then:
     - Every queued album remembers the folder it was added with, shown on its row. Changing **Save to** affects only albums you add afterwards, so you can add a few albums, switch the folder, and add more.
     - **Save to** starts with the Album screen's folder and then remembers your last choice. Albums added from the Album screen's dock go to that screen's **Save to** folder.
     - The folder icon on a queue row changes the folder for that album only. **Change folder for all waiting…** above the list sends every album that has not downloaded yet to one folder.
+    - **Save files directly** in the queue form applies to newly added albums. Each queued album remembers its own mode, which can be changed on its row with **Files directly** before it starts.
     - Each row shows the album's size (only the selected files count). Albums added by link are measured in the background.
     - Above the list, every drive the queue saves to gets a line with the queue's total and the drive's free space: green when it fits, amber when little space will be left, red when it will not fit. The album where the space runs out is marked **won't fit**. Sizes come from Bunkr's listing, so they are approximate (≥ when some files have no size listed). Free space is checked by the desktop app only; the Chrome extension shows sizes without it.
     - **Open folder** on a finished queue row opens that album's folder.
@@ -141,7 +144,7 @@ npm run build:ext     # → dist/extension/
 
 Install: open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick **`dist/extension`** (not the `extension/` source folder). Click the toolbar icon to open the app; on a Bunkr album tab it opens that album. Links to Bunkr albums also get **Open in bunkr-download** in their context menu. After `npm run build:ext`, press the reload arrow on the extension's card.
 
-- **Save to** picks any folder; files go to `<folder>/<album-name>/` as in the desktop app. If Chrome refuses a folder (it protects a few system and top-level folders), create a subfolder in it and pick that.
+- **Save to** picks any folder; files go to `<folder>/<album-name>/` by default or directly to the picked folder with **Save files directly**. If Chrome refuses a folder (it protects a few system and top-level folders), create a subfolder in it and pick that.
 - Chrome asks once per browser session before the app may write to a saved folder — choose **Allow** when you press Download, Start queue or Check disk.
 - Stop keeps what arrived; the next Download resumes it. Check disk reads only the chosen folder and reports such files as Incomplete.
 - Everything else works as in the desktop app: preview, filters, queue, saved albums, search, Discreet view, name cipher, retries, speed limit, `errors.log`.
@@ -217,7 +220,7 @@ node src/index.js https://bunkr.is/a/<id> --replace-word "Secret" --replace-with
 
 ### How `--skip-existing` works (privacy)
 
-All checks run **only on your disk** against `<output>/<album-name>/`:
+All checks run **only on your disk** against `<output>/<album-name>/` (or `<output>/` with `--flat`):
 
 | Local state | Action |
 |---|---|
@@ -229,6 +232,20 @@ All checks run **only on your disk** against `<output>/<album-name>/`:
 
 No file list, hash, or path is sent anywhere for this feature.
 
+### Global duplicates
+
+Enable **Settings → Global duplicates** to search the download folder and optional extra folders recursively. Each download or queue run refreshes the file list. The app caches fingerprints locally in SQLite (desktop) or IndexedDB (Chrome). Chrome needs folder access for each selected location.
+
+```sh
+node src/index.js https://bunkr.is/a/album-id --global-duplicates --duplicate-folder ./archive
+```
+
+The CLI option requires Node.js 22.13+ with SQLite and stores its cache in `<output>/.duplicates.sqlite`. Repeat `--duplicate-folder` to include other libraries. Dry runs do not probe remote content.
+
+- **Check disk** still runs first when enabled. With **Save files directly** and **Global duplicates**, a matching local name is left for the content check at download time. Skipping keeps the existing copy in its original folder; different content is saved under a free filename.
+- An unchanged download with the same Bunkr ID and size can be reused directly. Otherwise, for same-size candidates the downloader compares SHA-256 of five 64 KiB ranges distributed from start to end. Files up to 320 KiB are compared in full. Matching samples can miss differences between ranges.
+- If the size is missing, the downloader tries HEAD. Unknown size, failed requests and invalid range responses fall back to ordinary downloads. Completed downloads are hashed locally in full, including resumed files. Traffic savings are estimates based on skipped bytes minus sample payloads.
+
 ## URL file format (`urls.txt`)
 
 ```
@@ -238,7 +255,7 @@ https://media.bunkr.is/d/some-file-page
 # comments and blank lines are ignored
 ```
 
-Both album pages (`/a/<id>`) and direct media links (or file pages `/d/...`) are accepted. Album files are stored under `<output>/<album-name>/`; direct media links are stored under `<output>/Direct/`.
+Both album pages (`/a/<id>`) and direct media links (or file pages `/d/...`) are accepted. Album files are stored under `<output>/<album-name>/`; direct media links are stored under `<output>/Direct/`. With `--flat`, both are stored directly in `<output>/`.
 
 ## Layout
 

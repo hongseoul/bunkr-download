@@ -67,6 +67,31 @@ test('same-named files get (1), (2) suffixes in album order, never overwrite eac
   }
 });
 
+test('concurrent flat downloads with a shared name preserve all existing files', async () => {
+  const a = bytes(500, 1);
+  const b = bytes(600, 2);
+  const srv = await fileServer({ '/a': a, '/b': b });
+  const dir = tmpDir();
+  try {
+    const original = path.join(dir, 'photo.bin');
+    fs.writeFileSync(original, 'original');
+    fs.mkdirSync(path.join(dir, 'photo (1).bin'));
+    const results = await runDownload({
+      albumDir: dir,
+      flatOutput: true,
+      files: ['a', 'b'].map(name => ({ pageUrl: `${srv.base}/${name}`, fileName: 'photo.bin', direct: true })),
+    });
+    assert.ok(results.every(result => result.ok), JSON.stringify(results));
+    assert.equal(fs.readFileSync(original, 'utf8'), 'original');
+    assert.deepEqual(new Set(results.map(result => path.basename(result.dest))), new Set(['photo (2).bin', 'photo (3).bin']));
+    assert.deepEqual(fs.readFileSync(results[0].dest), a);
+    assert.deepEqual(fs.readFileSync(results[1].dest), b);
+  } finally {
+    await srv.close();
+    rmDir(dir);
+  }
+});
+
 test('one failing file does not stop the others; counters are consistent', async () => {
   const srv = await fileServer({ '/ok1': bytes(300, 1), '/ok2': bytes(300, 2) });
   const dir = tmpDir();
@@ -143,7 +168,7 @@ test('maintenance: "skip" strategy fails fast with a clear message; budget exhau
   }
 });
 
-test('stop keeps .part files; the next run resumes them and the bytes match', async () => {
+for (const flatOutput of [false, true]) test(`stop resumes ${flatOutput ? 'flat' : 'album'} output without mixing or losing bytes`, async () => {
   const big = bytes(300_000, 7);
   let stallFirst = true;
   const srv = await fileServer({ '/big': big }, {
@@ -165,8 +190,11 @@ test('stop keeps .part files; the next run resumes them and the bytes match', as
   const files = [{ pageUrl: `${srv.base}/f/big`, fileName: 'big.bin', sizeBytes: big.length }];
   const resolve = async () => ({ url: `${srv.base}/big` });
   try {
+    const original = Buffer.from('previous content');
+    if (flatOutput) fs.writeFileSync(path.join(dir, 'big.bin'), original);
     const first = await runDownload({
       albumDir: dir,
+      flatOutput,
       files,
       signal: ac.signal,
       maxRetries: 0,
@@ -181,14 +209,17 @@ test('stop keeps .part files; the next run resumes them and the bytes match', as
     });
     assert.equal(first[0].stopped, true);
     assert.equal(first[0].ok, false);
-    assert.equal(fs.existsSync(path.join(dir, 'big.bin')), false);
-    const partSize = fs.statSync(path.join(dir, 'big.bin.part')).size;
+    if (flatOutput) assert.deepEqual(fs.readFileSync(path.join(dir, 'big.bin')), original);
+    else assert.equal(fs.existsSync(path.join(dir, 'big.bin')), false);
+    const partName = fs.readdirSync(dir).find(name => name.endsWith('.part'));
+    const partSize = fs.statSync(path.join(dir, partName)).size;
     assert.ok(partSize > 0 && partSize < big.length, `partial file expected, got ${partSize}`);
 
-    const second = await runDownload({ albumDir: dir, files, maxRetries: 0, resolve });
+    const second = await runDownload({ albumDir: dir, flatOutput, files, maxRetries: 0, resolve });
     assert.equal(second[0].ok, true);
-    assert.deepEqual(fs.readFileSync(path.join(dir, 'big.bin')), big);
-    assert.equal(fs.existsSync(path.join(dir, 'big.bin.part')), false);
+    assert.deepEqual(fs.readFileSync(path.join(dir, flatOutput ? 'big (1).bin' : 'big.bin')), big);
+    if (flatOutput) assert.deepEqual(fs.readFileSync(path.join(dir, 'big.bin')), original);
+    assert.equal(fs.existsSync(path.join(dir, partName)), false);
   } finally {
     await srv.close();
     rmDir(dir);

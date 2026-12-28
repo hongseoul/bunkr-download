@@ -139,10 +139,14 @@ export class FakeDir {
 
 /** A partials registry backed by a Set. */
 export function fakePartials() {
-  const set = new Set();
+  const set = new Map();
   return {
-    set: async (p) => void set.add(p),
+    set: async (p, source, file) => void set.set(p, { source, size: file?.size, modified: file?.lastModified }),
     has: async (p) => set.has(p),
+    getSource: async (p, file) => {
+      const row = set.get(p);
+      return row && file && row.size === file.size && row.modified === file.lastModified ? row.source : undefined;
+    },
     delete: async (p) => void set.delete(p),
     raw: set,
   };

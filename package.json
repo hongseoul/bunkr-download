@@ -1,6 +1,6 @@
 {
   "name": "bunkr-download",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A media downloader for bunkr file storage with concurrent, resumable downloads, batch URL lists, filters, custom output locations, progress indication, organized directory structure, and error logging. Includes a desktop UI (Electron) for previewing albums and selecting files.",
   "type": "module",
   "main": "electron/main.js",
@@ -38,6 +38,7 @@
     "url": "https://github.com/hongseoul/bunkr-download/issues"
   },
   "dependencies": {
+    "@noble/hashes": "^1.8.0",
     "axios": "^1.7.2",
     "cheerio": "^1.0.0",
     "cli-progress": "^3.12.0",
@@ -68,6 +69,7 @@
     "asar": true,
     "forceCodeSigning": false,
     "win": {
+      "icon": "electron/app-icon.ico",
       "target": [
         {
           "target": "portable",
@@ -76,7 +78,7 @@
           ]
         }
       ],
-      "signAndEditExecutable": false
+      "signExecutable": false
     },
     "portable": {
       "artifactName": "bunkr-download-${version}-portable.exe"

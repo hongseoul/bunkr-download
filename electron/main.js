@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import url from 'node:url';
 
 import { fetchAlbumPreview, fetchAlbumMeta } from '../src/parser.js';
+import { createIndexSession, duplicateStats } from '../src/duplicates.js';
+import { openDuplicateIndex } from '../src/duplicates-node.js';
 import { runDownload } from '../src/downloader.js';
 import { analyzeAlbumFiles, albumOutputPath, findAlbumFolder } from '../src/local-index.js';
 import { setNetworkOptions } from '../src/net.js';
@@ -36,6 +38,9 @@ function createWindow() {
     minHeight: 520,
     backgroundColor: chrome.bg,
     title: 'bunkr-download',
+    icon: process.platform === 'win32'
+      ? path.join(__dirname, 'app-icon.ico')
+      : path.join(__dirname, 'ui', 'app-icon.png'),
     titleBarStyle: 'hidden',
     ...(isMac
       ? { trafficLightPosition: { x: 18, y: 18 } }
@@ -54,6 +59,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId('com.bunkrdownload.app');
   try {
     applyNetworkSettings(store.loadSettings());
   } catch (e) {
@@ -126,14 +132,14 @@ ipcMain.handle('dialog:pickFolder', async () => {
 });
 
 // Local-only scan of the album output folder (privacy: never leaves the machine).
-// payload: { outputDir, albumName, files: [{ pageUrl, fileName, sizeBytes }], nameRules }
+// payload: { outputDir, albumName, files: [{ pageUrl, fileName, sizeBytes }], nameRules, flatOutput }
 ipcMain.handle('album:analyzeLocal', async (_event, payload) => {
   try {
-    const { outputDir, albumName, files = [], nameRules = [] } = payload || {};
+    const { outputDir, albumName, files = [], nameRules = [], flatOutput = false, globalDuplicates = false } = payload || {};
     if (!outputDir) return { ok: false, error: 'No output directory' };
-    const albumDir = albumOutputPath(outputDir, albumName || 'Direct', nameRules);
-    const analysis = await analyzeAlbumFiles(albumDir, files, { checkMagic: true, nameRules });
-    const counts = { complete: 0, incomplete: 0, size_mismatch: 0, corrupt: 0, missing: 0 };
+    const albumDir = albumOutputPath(outputDir, albumName, nameRules, flatOutput);
+    const analysis = await analyzeAlbumFiles(albumDir, files, { checkMagic: true, nameRules, requireContentMatch: flatOutput && globalDuplicates });
+    const counts = { complete: 0, incomplete: 0, size_mismatch: 0, corrupt: 0, missing: 0, name_conflict: 0 };
     for (const r of analysis.results) {
       if (counts[r.status] !== undefined) counts[r.status]++;
       else counts.missing++;
@@ -163,13 +169,17 @@ function applyNetworkSettings(settings) {
   });
 }
 
-// Download: takes {jobId, albumUrl, albumName, outputDir, selectedFiles, concurrency, skipExisting, redownloadMismatch, nameRules, fileMeta}
+const indexForDownload = createIndexSession(() =>
+  openDuplicateIndex(path.join(app.getPath('userData'), 'duplicates.sqlite')));
+
+// Download: takes {jobId, albumUrl, albumName, outputDir, flatOutput, selectedFiles, concurrency, skipExisting, redownloadMismatch, nameRules, fileMeta}
 ipcMain.handle('album:download', async (event, payload) => {
   const {
     jobId = `job-${Date.now()}`,
     albumUrl,
     albumName,
     outputDir,
+    flatOutput = false,
     selectedFiles,
     concurrency = 4,
     skipExisting = false,
@@ -187,7 +197,7 @@ ipcMain.handle('album:download', async (event, payload) => {
     applyNetworkSettings(settings);
 
     fs.mkdirSync(outputDir, { recursive: true });
-    const albumDir = albumOutputPath(outputDir, albumName || 'Direct', nameRules);
+    const albumDir = albumOutputPath(outputDir, albumName, nameRules, flatOutput);
     fs.mkdirSync(albumDir, { recursive: true });
 
     const files = selectedFiles.map((pageUrl) => ({
@@ -212,8 +222,11 @@ ipcMain.handle('album:download', async (event, payload) => {
       if (!event.sender.isDestroyed()) event.sender.send(channel, data);
     };
 
+    const duplicates = await indexForDownload(payload, controller.signal);
     const results = await runDownload({
+      duplicates,
       albumDir,
+      flatOutput,
       albumUrl,
       files,
       concurrency,
@@ -246,7 +259,10 @@ ipcMain.handle('album:download', async (event, payload) => {
       try { fs.appendFileSync(failedLog, failedLines + '\n', 'utf8'); } catch { /* log is best-effort */ }
     }
     send('download:finished', { ok, failed, skipped, failedLog, total: files.length, stopped, failedUrls, albumDir });
-    return { ok: true, count: ok, failed, skipped, failedLog, stopped, failedUrls, albumDir };
+    return {
+      ok: true, count: ok, failed, skipped, failedLog, stopped, failedUrls, albumDir,
+      ...duplicateStats(results), indexWarnings: duplicates?.warnings.splice(0),
+    };
   } catch (e) {
     return { ok: false, error: e.message };
   } finally {
@@ -380,7 +396,7 @@ ipcMain.handle('shell:openPath', async (event, p) => {
 });
 
 // Open an album's folder in the OS file manager; falls back to the download folder
-// when the album folder does not exist yet. payload: { albumDir?, outputDir, albumName, nameRules }
+// when the album folder does not exist yet. payload: { albumDir?, outputDir, flatOutput, albumName, nameRules }
 ipcMain.handle('shell:openAlbumFolder', async (_event, payload) => {
   try {
     const found = await findAlbumFolder(payload || {});

@@ -28,7 +28,7 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('download:finished', handler);
   },
   openPath: (p) => ipcRenderer.invoke('shell:openPath', p),
-  /** Album folder in the file manager: { albumDir?, outputDir, albumName, nameRules }. */
+  /** Album folder in the file manager: { albumDir?, outputDir, flatOutput, albumName, nameRules }. */
   openAlbumFolder: (payload) => ipcRenderer.invoke('shell:openAlbumFolder', payload),
   listBookmarks: () => ipcRenderer.invoke('bookmarks:list'),
   saveBookmark: (payload) => ipcRenderer.invoke('bookmarks:save', payload),

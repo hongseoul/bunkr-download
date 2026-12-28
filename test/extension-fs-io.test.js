@@ -130,7 +130,7 @@ test('Stop keeps the bytes that arrived and marks the file incomplete', async ()
   }
 });
 
-test('after Stop the next run resumes with Range and the bytes match', async () => {
+for (const flatOutput of [false, true]) test(`after Stop, ${flatOutput ? 'flat' : 'album'} output resumes with Range`, async () => {
   const big = bytes(300_000, 7);
   let stallFirst = true;
   const ranges = [];
@@ -153,9 +153,12 @@ test('after Stop the next run resumes with Range and the bytes match', async () 
   const { root, partials, io } = setup();
   const ac = new AbortController();
   try {
+    const original = Buffer.from('previous file in the folder');
+    if (flatOutput) root.write('Album/big.bin', original);
     await assert.rejects(io.downloadFile({
       url: `${srv.base}/big`,
       dest: 'Media/Album/big.bin',
+      flatOutput,
       maxRetries: 0,
       signal: ac.signal,
       expectedSize: big.length,
@@ -163,8 +166,9 @@ test('after Stop the next run resumes with Range and the bytes match', async () 
         if (recv >= 50_000 && !ac.signal.aborted) setTimeout(() => ac.abort(), 100);
       },
     }));
-    await io.downloadFile({ url: `${srv.base}/big`, dest: 'Media/Album/big.bin', maxRetries: 0, expectedSize: big.length });
-    assert.deepEqual(root.read('Album/big.bin'), big);
+    await io.downloadFile({ url: `${srv.base}/big`, dest: 'Media/Album/big.bin', flatOutput, maxRetries: 0, expectedSize: big.length });
+    assert.deepEqual(root.read(flatOutput ? 'Album/big (1).bin' : 'Album/big.bin'), big);
+    if (flatOutput) assert.deepEqual(root.read('Album/big.bin'), original);
     assert.ok(ranges.at(-1) > 0, 'the second run must ask only for the rest');
     assert.equal(partials.raw.size, 0);
   } finally {

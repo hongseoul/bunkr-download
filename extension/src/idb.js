@@ -2,24 +2,30 @@
  * Tiny promise wrapper over one IndexedDB database. chrome.storage cannot hold folder
  * handles, IndexedDB can.
  *
- * Stores: `folders` (label → FileSystemDirectoryHandle), `partials` (path → { at }).
+ * Stores: `folders` (label → FileSystemDirectoryHandle), `partials` (path → { at, source }).
  */
 
 const DB_NAME = 'bunkr-download';
-const STORES = ['folders', 'partials'];
+const STORES = ['folders', 'partials', 'duplicates'];
 
 let dbPromise = null;
 
 function open() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(DB_NAME, 2);
       req.onupgradeneeded = () => {
         for (const s of STORES) {
           if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s);
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        req.result.onversionchange = () => {
+          req.result.close();
+          dbPromise = null;
+        };
+        resolve(req.result);
+      };
       req.onerror = () => reject(req.error);
     });
   }
@@ -53,6 +59,10 @@ export async function idbEntries(store) {
 /** Registry of files whose download has not finished, for fs-io.js. */
 export const idbPartials = {
   has: async (path) => (await idbGet('partials', path)) !== undefined,
-  set: (path) => idbPut('partials', path, { at: Date.now() }),
+  getSource: async (path, file) => {
+    const row = await idbGet('partials', path);
+    return row && file && row.size === file.size && row.modified === file.lastModified ? row.source : undefined;
+  },
+  set: (path, source, file) => idbPut('partials', path, { at: Date.now(), source, size: file?.size, modified: file?.lastModified }),
   delete: (path) => idbDelete('partials', path),
 };

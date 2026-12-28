@@ -7,6 +7,8 @@
 import { fetchAlbumPreview, fetchAlbumMeta } from '../../src/parser.js';
 import { searchAlbums } from '../../src/search.js';
 import { cipherAlbumName, randomCipherToken } from '../../src/name-cipher.js';
+import { createIndexSession, duplicateStats } from '../../src/duplicates.js';
+import { browserDuplicateIndex } from './duplicates.js';
 import { runDownloadWith } from '../../src/run-core.js';
 import sensitiveWords from '../../src/sensitive-words.cjs';
 import { setNetworkOptions } from './net-browser.js';
@@ -49,17 +51,18 @@ function applyNetworkSettings(settings) {
   setNetworkOptions({ limitRate: Math.round((Number(settings.limitRateMBps) || 0) * 1024 * 1024) });
 }
 
+const indexForDownload = createIndexSession(browserDuplicateIndex);
 const io = createFsIo({ getRoot: folderHandle, partials: idbPartials });
 
 /** Running downloads, so the UI can stop them. Stopping keeps what arrived for a later resume. */
 const jobs = new Map();
 
-async function analyzeLocal({ outputDir, albumName, files = [], nameRules = [] } = {}) {
+async function analyzeLocal({ outputDir, albumName, files = [], nameRules = [], flatOutput = false, globalDuplicates = false } = {}) {
   if (!outputDir) return { ok: false, error: 'No output directory' };
   await folderHandle(outputDir);
-  const albumDir = io.join(outputDir, cipherAlbumName(albumName || 'Direct', nameRules));
-  const analysis = await io.analyzeAlbumFiles(albumDir, files, { checkMagic: true, nameRules });
-  const counts = { complete: 0, incomplete: 0, size_mismatch: 0, corrupt: 0, missing: 0 };
+  const albumDir = flatOutput ? outputDir : io.join(outputDir, cipherAlbumName(albumName || 'Direct', nameRules));
+  const analysis = await io.analyzeAlbumFiles(albumDir, files, { checkMagic: true, nameRules, requireContentMatch: flatOutput && globalDuplicates });
+  const counts = { complete: 0, incomplete: 0, size_mismatch: 0, corrupt: 0, missing: 0, name_conflict: 0 };
   for (const r of analysis.results) {
     if (counts[r.status] !== undefined) counts[r.status]++;
     else counts.missing++;
@@ -74,6 +77,7 @@ async function downloadAlbum(payload) {
     albumUrl,
     albumName,
     outputDir,
+    flatOutput = false,
     selectedFiles,
     concurrency = 4,
     skipExisting = false,
@@ -90,16 +94,19 @@ async function downloadAlbum(payload) {
   try {
     const settings = await store.loadSettings();
     applyNetworkSettings(settings);
-    const albumDir = io.join(outputDir, cipherAlbumName(albumName || 'Direct', nameRules));
+    const albumDir = flatOutput ? outputDir : io.join(outputDir, cipherAlbumName(albumName || 'Direct', nameRules));
     const files = selectedFiles.map((pageUrl) => ({
       pageUrl,
       fileName: fileMeta[pageUrl]?.fileName || '',
       sizeBytes: fileMeta[pageUrl]?.sizeBytes || 0,
     }));
 
+    const duplicates = await indexForDownload(payload, controller.signal);
     const results = await runDownloadWith({
+      duplicates,
       io,
       albumDir,
+      flatOutput,
       albumUrl,
       files,
       concurrency,
@@ -136,7 +143,10 @@ async function downloadAlbum(payload) {
       } catch { /* the log is best-effort */ }
     }
     emit(listeners.finished, { ok, failed, skipped, failedLog, total: files.length, stopped, failedUrls, albumDir });
-    return { ok: true, count: ok, failed, skipped, failedLog, stopped, failedUrls, albumDir };
+    return {
+      ok: true, count: ok, failed, skipped, failedLog, stopped, failedUrls, albumDir,
+      ...duplicateStats(results), indexWarnings: duplicates?.warnings.splice(0),
+    };
   } finally {
     jobs.delete(jobId);
   }
@@ -215,12 +225,12 @@ store.loadSettings().then(applyNetworkSettings, () => {});
 
 // Chrome lets a page write to a stored folder only after the user allows it, once per
 // session, right after a click. Ask when a button that needs the folders is pressed.
-const NEEDS_FOLDERS = '#downloadBtn, #retryFailedBtn, #queueStartBtn, #queueAddStartBtn, #skipExisting, #selectMissingBtn';
+const NEEDS_FOLDERS = '#downloadBtn, #retryFailedBtn, #queueStartBtn, #queueAddStartBtn, #skipExisting, #selectMissingBtn, #flatOutput';
 if (typeof document !== 'undefined') {
   document.addEventListener('click', (e) => {
     if (!e.target?.closest?.(NEEDS_FOLDERS)) return;
     Promise.all([store.loadSettings(), store.loadQueue()])
-      .then(([s, queue]) => requestFolders([s.outputDir, s.queueOutputDir, ...queue.map((q) => q.outputDir)]))
+      .then(([s, queue]) => requestFolders([s.outputDir, s.queueOutputDir, ...(s.globalDuplicates ? s.duplicateFolders : []), ...queue.map((q) => q.outputDir)]))
       .catch(() => {});
   }, true);
 }

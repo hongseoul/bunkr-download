@@ -88,6 +88,20 @@ test('settings: a platform can supply its own defaults', () => {
   assert.equal(s.diskCheck, false);
 });
 
+test('direct-to-folder mode persists and older queue items default to album folders', () => {
+  const defaults = settingsFrom({});
+  assert.equal(defaults.flatOutput, false);
+  assert.equal(defaults.queueFlatOutput, false);
+  const settings = mergeSettings(defaults, { flatOutput: true, queueFlatOutput: true });
+  assert.equal(settingsFrom(settings).flatOutput, true);
+  assert.equal(settingsFrom(settings).queueFlatOutput, true);
+  const items = sanitizeQueueItems([
+    { url: 'https://bunkr.cr/a/x', outputDir: 'Media', flatOutput: true },
+    { url: 'https://bunkr.cr/a/y', outputDir: 'Media' },
+  ], stamp());
+  assert.deepEqual(items.map(item => item.flatOutput), [true, false]);
+});
+
 test('queue: junk is dropped, statuses are reset to a known set, ids are kept or minted', () => {
   const items = sanitizeQueueItems([
     null,

@@ -1,13 +1,13 @@
-## bunkr-download 1.1.0
+## bunkr-download 1.2.0
 
-A friendlier download queue: every album keeps its own folder, shows its size, and the queue warns you before a drive runs out of space.
+Find duplicate files across folders, save directly into an existing library and keep downloads moving across multiple servers.
 
 ### Downloads
 
 | File | What it is |
 |---|---|
-| `bunkr-download-1.1.0-portable.exe` | Desktop app for Windows 10/11 (x64). Nothing to install: download and run. |
-| `bunkr-download-extension-v1.1.0.zip` | Chrome extension (beta) with the same app in a browser tab. |
+| `bunkr-download-1.2.0-portable.exe` | Desktop app for Windows 10/11 (x64). Nothing to install: download and run. |
+| `bunkr-download-extension-v1.2.0.zip` | Chrome extension (beta) with the same app in a browser tab. |
 
 **Windows SmartScreen:** the app is not code-signed yet, so Windows may show "Windows protected your PC" on the first launch. Click **More info → Run anyway**.
 
@@ -15,12 +15,18 @@ A friendlier download queue: every album keeps its own folder, shows its size, a
 
 **CLI:** needs Node.js 20 or newer. Clone the repository, run `npm install`, then `node src/index.js --help`.
 
-### What's new
+### What's new since v1.1.0
 
-- **Queue: a folder per album.** The **Save to** chip under the Add albums box sets where the albums you add next go. Every queued album remembers its folder (shown on its row), so you can add a few albums, switch the folder and add more. **Change folder for all waiting…** moves every album that has not downloaded yet to one folder. Albums queued by 1.0.0 keep the folder they would have used.
-- **Queue: album sizes and free-space warning.** Each row shows the album's size (only the selected files count). Above the list, every drive the queue saves to gets a line with the queue's total and the drive's free space: green when it fits, amber when little space will be left, red when it will not fit, and the album where space runs out is marked **won't fit**. Free space is checked in the desktop app only.
-- **Search links work in the link field.** Pasting a balbums.st search link (for example `https://balbums.st/?search=beach&mode=strict`) opens that same search in the app, with its mode, sort and page size, instead of failing with "Not an album URL".
-- **Dismiss the progress panel.** After a download finishes, an × button hides its progress panel.
+- **Check for duplicates across folders.** Turn on **Settings → Global duplicates** to search the destination and any extra folders you choose, including subfolders. Matching files stay where they are. The app caches fingerprints locally and reports estimated traffic savings.
+- **Save files directly.** Skip the album subfolder and add files to the folder you picked. Each queued album remembers its own setting. Existing files are preserved and new files with the same name get a numbered suffix. With global checks enabled, a matching name alone won't cause a skip in this mode.
+- **Keep more downloads running.** The downloader now uses up to two slots per storage server, with **Parallel** controlling the total across servers. It prepares up to two links ahead and refreshes signed links close to expiry.
+- **Windows.** The desktop app has a new icon. After installing dependencies, you can also launch it from the source folder with `start.bat`.
+
+### How duplicate checks work
+
+The downloader can reuse an unchanged file with a known Bunkr ID and matching size. For other same-size candidates it compares the entire file up to 320 KiB, or five 64 KiB samples for larger files. **Differences between samples can go undetected.** If the size or samples cannot be verified, the download proceeds normally.
+
+On the CLI, use `--flat` for direct saving and `--global-duplicates` to enable duplicate checks. Repeat `--duplicate-folder <path>` to include additional folders. Global checks require Node.js 22.13+ with SQLite.
 
 See the [README](https://github.com/hongseoul/bunkr-download#readme) for the full feature list and usage guide.
 

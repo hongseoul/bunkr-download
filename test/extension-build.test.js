@@ -59,7 +59,7 @@ test('extension builds: manifest, app.html and a browser-only bundle', async () 
   outDir = tmpDir();
   built = await buildExtension({ outDir });
 
-  for (const f of ['manifest.json', 'background.js', 'app.html', 'app.js', 'app.css', 'theme-boot.js', 'api.js']) {
+  for (const f of ['manifest.json', 'background.js', 'app.html', 'app.js', 'app.css', 'theme-boot.js', 'api.js', 'app-icon.png']) {
     assert.ok(fs.existsSync(path.join(built, f)), `${f} is missing`);
   }
 
@@ -70,6 +70,7 @@ test('extension builds: manifest, app.html and a browser-only bundle', async () 
   assert.deepEqual(manifest.host_permissions, ['https://*/*']);
 
   const html = fs.readFileSync(path.join(built, 'app.html'), 'utf8');
+  assert.match(html, /rel="icon"[^>]+href="app-icon\.png"/);
   assert.match(html, /connect-src 'self' https:/);
   assert.match(html, /script-src 'self'/, 'no inline scripts may be allowed');
   const apiAt = html.indexOf('<script src="api.js">');

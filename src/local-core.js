@@ -25,7 +25,7 @@ const MAGIC = [
 ];
 
 /**
- * @typedef {'missing' | 'complete' | 'incomplete' | 'size_mismatch' | 'corrupt'} LocalStatus
+ * @typedef {'missing' | 'complete' | 'incomplete' | 'size_mismatch' | 'corrupt' | 'name_conflict'} LocalStatus
  */
 
 /**
@@ -115,6 +115,7 @@ export function inspectHeader(header, ext, size) {
  * @param {number} [opts.expectedSize=0]  size from preview / Content-Length (0 = unknown)
  * @param {boolean} [opts.checkMagic=true] sniff file headers locally
  * @param {number} [opts.sizeTolerance=0] allowed absolute byte difference vs expectedSize
+ * @param {boolean} [opts.requireContentMatch=false] leave same-name files for the global duplicate check
  * @param {(local: LocalFileInfo, n: number) => Promise<Uint8Array | null>} opts.readHeader
  * @returns {Promise<MatchResult>}
  */
@@ -122,10 +123,14 @@ export async function judgeLocalFile(local, {
   expectedSize = 0,
   checkMagic = true,
   sizeTolerance = 0,
+  requireContentMatch = false,
   readHeader,
 } = {}) {
   if (!local) {
     return { status: 'missing', local: null, reason: 'not found in output folder' };
+  }
+  if (requireContentMatch) {
+    return { status: 'name_conflict', local, reason: 'Same name on disk; content will be checked during download' };
   }
 
   if (local.size < MIN_VALID_BYTES) {

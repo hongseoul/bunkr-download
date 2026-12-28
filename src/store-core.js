@@ -107,12 +107,16 @@ export function removeBookmarkIn(data, id) {
 export const DEFAULT_SETTINGS = {
   outputDir: '',
   queueOutputDir: '',
+  flatOutput: false,
+  queueFlatOutput: false,
   concurrency: 4,
   maxRetries: 5,
   proxy: '',
   limitRateMBps: 0,
   maintenanceStrategy: 'backoff',
   diskCheck: true,
+  globalDuplicates: false,
+  duplicateFolders: [],
   skipExisting: false,
   redownloadMismatch: true,
   cipherEnabled: false,
@@ -160,6 +164,9 @@ export function mergeSettings(current, partial = {}) {
   next.limitRateMBps = Math.max(0, Math.min(10000, Number(next.limitRateMBps) || 0));
   next.maintenanceStrategy = next.maintenanceStrategy === 'skip' ? 'skip' : 'backoff';
   next.diskCheck = next.diskCheck !== false;
+  next.globalDuplicates = !!next.globalDuplicates;
+  next.duplicateFolders = Array.isArray(next.duplicateFolders)
+    ? [...new Set(next.duplicateFolders.filter(folder => typeof folder === 'string' && folder.trim()))] : [];
   next.skipExisting = !!next.skipExisting;
   next.redownloadMismatch = next.redownloadMismatch !== false;
   next.cipherEnabled = !!next.cipherEnabled;
@@ -167,6 +174,8 @@ export function mergeSettings(current, partial = {}) {
   next.cipherReplace = String(next.cipherReplace ?? '');
   next.outputDir = String(next.outputDir || '');
   next.queueOutputDir = String(next.queueOutputDir || '');
+  next.flatOutput = !!next.flatOutput;
+  next.queueFlatOutput = !!next.queueFlatOutput;
   next.theme = THEMES.has(next.theme) ? next.theme : 'acid';
   next.searchHost = String(next.searchHost || '').trim();
   next.searchMode = SEARCH_MODES.has(next.searchMode) ? next.searchMode : 'broad';
@@ -205,6 +214,7 @@ function sanitizeQueueItem(it, { uuid, now }) {
     title: String(it.title || ''),
     selectedFiles: Array.isArray(it.selectedFiles) ? it.selectedFiles.filter(Boolean) : null,
     outputDir: String(it.outputDir || ''),
+    flatOutput: !!it.flatOutput,
     fileCount: Math.max(0, parseInt(it.fileCount, 10) || 0),
     // Album size measured from the file list (selected files only); `sized` = measured at all.
     sizeBytes: Math.max(0, Number(it.sizeBytes) || 0),

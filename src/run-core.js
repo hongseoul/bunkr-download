@@ -92,16 +92,18 @@ function uniqueDest(io, albumDir, name, taken) {
  * a larger download pool. Progress is reported through `onEvent`; every event carries
  * running counters, so a UI can render it without keeping state.
  *
- * Event stages: resolving | waiting | downloading | chunk | retry | skipped | done | failed
+ * Event stages: resolving | checking | waiting | downloading | chunk | retry | skipped | done | failed
  *
  * @param {object} opts
  * @param {RunIo} opts.io
  * @param {string} opts.albumDir
+ * @param {boolean} [opts.flatOutput=false] preserve files in a shared destination folder
  * @param {string} [opts.albumUrl]  used as Referer when resolving
  * @param {Array<{ pageUrl: string, fileName?: string, sizeBytes?: number, direct?: boolean }>} opts.files
  * @param {number} [opts.concurrency=4]
  * @param {(ev: object) => void} [opts.onEvent]
  * @param {AbortSignal} [opts.signal]
+ * @param {import('./duplicates.js').DuplicateIndex} [opts.duplicates]
  * @param {boolean} [opts.skipExisting=false]
  * @param {boolean} [opts.checkMagic=true]
  * @param {boolean} [opts.redownloadMismatch=true]
@@ -117,11 +119,13 @@ function uniqueDest(io, albumDir, name, taken) {
 export async function runDownloadWith({
   io,
   albumDir,
+  flatOutput = false,
   albumUrl = '',
   files,
   concurrency = 4,
   onEvent = () => {},
   signal,
+  duplicates,
   skipExisting = false,
   checkMagic = true,
   redownloadMismatch = true,
@@ -155,7 +159,7 @@ export async function runDownloadWith({
   // the same `name (1).ext` to the same file regardless of which request finishes first.
   const taken = new Set();
   const planned = files.map((f) => {
-    if (!f.fileName) return null;
+    if (flatOutput || !f.fileName) return null;
     const base = cipherFileName(sanitize(f.fileName), nameRules);
     return { base, dest: uniqueDest(io, albumDir, base, taken) };
   });
@@ -214,7 +218,10 @@ export async function runDownloadWith({
 
       return hostLimit(directUrl)(() => downloadLimit(async () => {
         if (signal?.aborted) return { url: file.pageUrl, ok: false, stopped: true };
+        const size = file.sizeBytes || await duplicates?.remoteSize(directUrl, file.pageUrl, signal);
+        const release = await duplicates?.acquire(size);
         try {
+          signal?.throwIfAborted();
           if (!file.direct && expiresSoon(directUrl)) {
             const again = await resolveNow();
             directUrl = typeof again === 'string' ? again : again.url;
@@ -224,18 +231,40 @@ export async function runDownloadWith({
             nameRules
           );
           const plan = planned[index];
-          const dest = plan && plan.base === wanted ? plan.dest : uniqueDest(io, albumDir, wanted, taken);
+          const dest = flatOutput ? io.join(albumDir, wanted)
+            : plan && plan.base === wanted ? plan.dest : uniqueDest(io, albumDir, wanted, taken);
           const name = io.basename(dest);
 
-          if (skipExisting) {
+          // In a shared folder a matching name and size may be a different file.
+          // Let the global content check make the skip decision when it is enabled.
+          if (skipExisting && !(flatOutput && duplicates)) {
             const match = await io.checkDestFile(dest, { expectedSize: file.sizeBytes || 0, checkMagic });
             if (shouldSkipLocal(match, { skipExisting, redownloadMismatch })) {
               const r = settle(index, file, { url: file.pageUrl, ok: true, dest, skipped: true, reason: match.reason });
               emit(index, file, 'skipped', { fileName: name, dest, reason: match.reason });
               return r;
             }
-            if (match.local && match.status !== 'missing') {
+            if (!flatOutput && match.local && match.status !== 'missing') {
               emit(index, file, 'retry', { fileName: name, reason: `re-download: ${match.reason}` });
+            }
+          }
+
+          const fileId = resolved?.fileId || '';
+          const progress = { probed: 0 };
+          if (duplicates && size > 0) {
+            emit(index, file, 'checking', { fileName: name });
+            const match = await duplicates.find({
+              size, fileId, url: directUrl, referer: file.pageUrl, signal, progress,
+            }).catch(() => null);
+            signal?.throwIfAborted();
+            if (match) {
+              const info = {
+                dest: match.path, duplicate: true, savedBytes: size, ...progress,
+                reason: `Global duplicate (${match.method})`,
+              };
+              const result = settle(index, file, { url: file.pageUrl, ok: true, skipped: true, ...info });
+              emit(index, file, 'skipped', { fileName: name, ...info });
+              return result;
             }
           }
 
@@ -244,6 +273,8 @@ export async function runDownloadWith({
             url: directUrl,
             referer: file.pageUrl,
             dest,
+            flatOutput,
+            sourceKey: file.pageUrl,
             expectedSize: file.sizeBytes || 0,
             maxRetries,
             retryBaseMs,
@@ -252,7 +283,15 @@ export async function runDownloadWith({
             onRetry: (err, attempt, delayMs) =>
               emit(index, file, 'retry', { fileName: name, attempt, delayMs, reason: err.message }),
           });
-          const r = settle(index, file, { url: file.pageUrl, ok: true, dest: finalDest, skipped: false });
+          // A cache failure must not turn a completed download into a failed transfer.
+          if (duplicates) {
+            try {
+              await duplicates.record(finalDest, fileId, signal);
+            } catch (error) {
+              if (!signal?.aborted) duplicates.warnings.push(error.message);
+            }
+          }
+          const r = settle(index, file, { url: file.pageUrl, ok: true, dest: finalDest, skipped: false, ...progress });
           emit(index, file, 'done', { dest: finalDest });
           return r;
         } catch (e) {
@@ -260,6 +299,8 @@ export async function runDownloadWith({
           const r = settle(index, file, { url: file.pageUrl, ok: false, error: e.message });
           emit(index, file, 'failed', { error: e.message });
           return r;
+        } finally {
+          release?.();
         }
       }));
     })

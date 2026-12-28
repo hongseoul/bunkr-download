@@ -824,7 +824,7 @@ export async function resolveMediaUrl(filePageUrl, referer, { signal } = {}) {
           // If signing fails, try the unsigned URL (may work for some files)
           debugLog(`sign failed for ${filePageUrl}: ${e.message}`);
         }
-        return { url: signed.href, filename: origName || undefined };
+        return { url: signed.href, fileId: String(fileId), filename: origName || undefined };
       }
     } catch (e) {
       if (e.maintenance || isAbortError(e) || signal?.aborted) throw e;

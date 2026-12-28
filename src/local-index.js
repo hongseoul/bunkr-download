@@ -148,9 +148,10 @@ export async function matchLocalFile(index, { fileName, ...opts } = {}) {
  * @param {string} outputDir
  * @param {string} albumName
  * @param {import('./name-cipher.js').NameRule[]} [nameRules]
+ * @param {boolean} [flatOutput=false]
  */
-export function albumOutputPath(outputDir, albumName, nameRules = []) {
-  return path.join(outputDir, cipherAlbumName(albumName || 'Direct', nameRules));
+export function albumOutputPath(outputDir, albumName, nameRules = [], flatOutput = false) {
+  return flatOutput ? outputDir : path.join(outputDir, cipherAlbumName(albumName || 'Direct', nameRules));
 }
 
 async function isDir(p) {
@@ -165,11 +166,11 @@ async function isDir(p) {
  * Folder to show for an album: the folder a download wrote (albumDir), else the one
  * outputDir + albumName map to, else the download folder itself (albumMissing: true).
  *
- * @param {{ albumDir?: string, outputDir?: string, albumName?: string, nameRules?: import('./name-cipher.js').NameRule[] }} [opts]
+ * @param {{ albumDir?: string, outputDir?: string, albumName?: string, nameRules?: import('./name-cipher.js').NameRule[], flatOutput?: boolean }} [opts]
  * @returns {Promise<{ path: string, albumMissing: boolean } | null>} null when none of them exists
  */
-export async function findAlbumFolder({ albumDir = '', outputDir = '', albumName = '', nameRules = [] } = {}) {
-  const candidates = [albumDir, outputDir ? albumOutputPath(outputDir, albumName, nameRules) : ''];
+export async function findAlbumFolder({ albumDir = '', outputDir = '', albumName = '', nameRules = [], flatOutput = false } = {}) {
+  const candidates = [albumDir, outputDir ? albumOutputPath(outputDir, albumName, nameRules, flatOutput) : ''];
   for (const p of candidates) {
     if (p && await isDir(p)) return { path: p, albumMissing: false };
   }
@@ -207,6 +208,7 @@ export async function analyzeAlbumFiles(albumDir, files, opts = {}) {
           expectedSize: f.sizeBytes || 0,
           checkMagic: opts.checkMagic !== false,
           sizeTolerance: opts.sizeTolerance || 0,
+          requireContentMatch: opts.requireContentMatch,
         })
       : { status: 'missing', local: null, reason: 'no filename from preview' };
 

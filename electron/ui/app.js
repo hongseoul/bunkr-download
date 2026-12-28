@@ -52,6 +52,7 @@ const els = {
   queueHint: document.getElementById('queueHint'),
   queueList: document.getElementById('queueList'),
   queueOutputDir: document.getElementById('queueOutputDir'),
+  queueFlatOutput: document.getElementById('queueFlatOutput'),
   queueBrowseBtn: document.getElementById('queueBrowseBtn'),
   queueMoveAllBtn: document.getElementById('queueMoveAllBtn'),
   queueSpace: document.getElementById('queueSpace'),
@@ -72,9 +73,14 @@ const els = {
   saveAlbumBtn: document.getElementById('saveAlbumBtn'),
   bottomBar: document.getElementById('bottomBar'),
   outputDir: document.getElementById('outputDir'),
+  flatOutput: document.getElementById('flatOutput'),
   browseBtn: document.getElementById('browseBtn'),
   openFolderBtn: document.getElementById('openFolderBtn'),
   concurrency: document.getElementById('concurrency'),
+  globalDuplicates: document.getElementById('globalDuplicates'),
+  duplicateOptions: document.getElementById('duplicateOptions'),
+  duplicateFolders: document.getElementById('duplicateFolders'),
+  addDuplicateFolder: document.getElementById('addDuplicateFolder'),
   skipExisting: document.getElementById('skipExisting'),
   redownloadMismatch: document.getElementById('redownloadMismatch'),
   mismatchLabel: document.getElementById('mismatchLabel'),
@@ -164,6 +170,8 @@ let state = {
   queueActiveId: '',
   perFile: new Map(),
   /** @type {Map<string, { status: string, reason: string, localSize: number }>} */
+  duplicateFolders: [],
+  duplicateSession: '',
   localStatus: new Map(),
   scanningLocal: false,
   bookmarks: [],
@@ -174,7 +182,7 @@ let state = {
   jobId: '',
   /** Page URLs that failed in the last run, for "Retry failed". */
   lastFailed: [],
-  /** Where the last download went: { albumUrl, outputDir, albumName, nameRules, albumDir }. */
+  /** Where the last download went: { albumUrl, outputDir, flatOutput, albumName, nameRules, albumDir }. */
   lastSave: null,
 };
 
@@ -743,7 +751,7 @@ function setOutputDirLabel(p) {
 function shownAlbumFolder() {
   const last = state.lastSave;
   if (last && state.album && normalizeAlbumUrl(last.albumUrl) === normalizeAlbumUrl(state.album.albumUrl)) return last;
-  return { outputDir: state.outputDir, albumName: state.album?.albumName || '', nameRules: getNameRules() };
+  return { outputDir: state.outputDir, flatOutput: els.flatOutput.checked, albumName: state.album?.albumName || '', nameRules: getNameRules() };
 }
 
 async function openAlbumFolder(target) {
@@ -818,6 +826,9 @@ function updateCipherUi() {
     els.cipherPreview.textContent = '';
   } else if (!els.cipherFind.value.trim()) {
     els.cipherPreview.textContent = 'Enter a word to replace in folder and file names';
+  } else if (els.flatOutput.checked) {
+    const sample = 'AlbumName_file.mp4';
+    els.cipherPreview.textContent = `e.g. ${sample} → ${applyNameCipher(sample, rules)}`;
   } else if (state.album) {
     const from = state.album.albumName || '';
     const to = displayAlbumName(from);
@@ -830,7 +841,7 @@ function updateCipherUi() {
   }
   if (state.album) {
     const shown = displayAlbumName(state.album.albumName);
-    els.albumMeta.textContent = shown && shown !== state.album.albumName
+    els.albumMeta.textContent = !els.flatOutput.checked && shown && shown !== state.album.albumName
       ? `Saves to folder “${maskText(shown)}”`
       : '';
   }
@@ -842,12 +853,16 @@ function persistSettingsSoon() {
     window.api.setSettings({
       outputDir: state.outputDir,
       queueOutputDir: state.queueOutputDir,
+      flatOutput: els.flatOutput.checked,
+      queueFlatOutput: els.queueFlatOutput.checked,
       concurrency: Math.max(1, parseInt(els.concurrency.value, 10) || 4),
       maxRetries: Number.isFinite(parseInt(els.setMaxRetries.value, 10)) ? parseInt(els.setMaxRetries.value, 10) : 5,
       limitRateMBps: Number(els.setLimitRate.value) || 0,
       proxy: els.setProxy.value.trim(),
       maintenanceStrategy: els.setMaintenance.value,
       diskCheck: !!els.setDiskCheck.checked,
+      globalDuplicates: els.globalDuplicates.checked,
+      duplicateFolders: state.duplicateFolders,
       skipExisting: !!els.skipExisting.checked,
       redownloadMismatch: !!els.redownloadMismatch.checked,
       cipherEnabled: !!els.cipherEnabled.checked,
@@ -929,6 +944,7 @@ function persistQueueSoon() {
       title: q.title || '',
       selectedFiles: q.selectedFiles,
       outputDir: q.outputDir || '',
+      flatOutput: !!q.flatOutput,
       fileCount: q.fileCount || 0,
       sizeBytes: q.sizeBytes || 0,
       sizeMissing: q.sizeMissing || 0,
@@ -1322,12 +1338,25 @@ function renderQueue() {
     const folderText = el('span');
     if (dest) {
       folderText.textContent = dest;
-      folderEl.title = `Saves to ${dest}`;
+      folderEl.title = item.flatOutput ? `Saves files directly to ${dest}` : `Creates an album folder in ${dest}`;
     } else {
       folderText.textContent = 'No folder yet — choose one with the folder button';
     }
     folderEl.appendChild(folderText);
     line.appendChild(folderEl);
+    const flatLabel = el('label', 'switch');
+    flatLabel.title = 'Save files directly in this album’s selected folder';
+    const flatInput = document.createElement('input');
+    flatInput.type = 'checkbox';
+    flatInput.checked = !!item.flatOutput;
+    flatInput.disabled = !isWaitingQueueItem(item);
+    flatInput.addEventListener('change', () => {
+      item.flatOutput = flatInput.checked;
+      if (dest) folderEl.title = item.flatOutput ? `Saves files directly to ${dest}` : `Creates an album folder in ${dest}`;
+      persistQueueSoon();
+    });
+    flatLabel.append(flatInput, el('span', 'switch-track'), el('span', 'switch-label', 'Files directly'));
+    line.appendChild(flatLabel);
     body.appendChild(line);
 
     if (busy) {
@@ -1348,6 +1377,7 @@ function renderQueue() {
         onClick: () => openAlbumFolder({
           albumDir: item.result?.albumDir || '',
           outputDir: dest,
+          flatOutput: !!item.flatOutput,
           albumName: item.title || '',
           nameRules: getNameRules(),
         }),
@@ -1512,6 +1542,7 @@ function addUrlsToQueue(text, extras = {}) {
   let dupes = 0;
   let skipped = 0;
   const dir = extras.outputDir || queueDefaultDir();
+  const flatOutput = extras.flatOutput ?? els.queueFlatOutput.checked;
   for (const line of lines) {
     if (!looksLikeAlbumUrl(line)) {
       skipped++;
@@ -1528,6 +1559,7 @@ function addUrlsToQueue(text, extras = {}) {
       title: (single && extras.title) || albumIdFromUrl(url) || url,
       selectedFiles: single && extras.selectedFiles ? extras.selectedFiles : null,
       outputDir: dir,
+      flatOutput,
       fileCount: single ? (extras.fileCount || 0) : 0,
       status: 'queued',
       error: '',
@@ -1571,6 +1603,7 @@ function addCurrentAlbumToQueue() {
     filesCache: state.files,
     // Added from the album screen: follow the Save to chip shown right next to the button.
     outputDir: state.outputDir,
+    flatOutput: els.flatOutput.checked,
   });
   if (r.added) {
     toast(
@@ -1845,7 +1878,7 @@ function updateActivity() {
   els.activitySpeed.textContent = run.active && run.speed > 1024 ? `${fmtBytes(run.speed)}/s` : '';
 }
 
-async function downloadFiles({ albumUrl, albumName, files, selectedUrls, summaryPrefix = '', outputDir = '' }) {
+async function downloadFiles({ albumUrl, albumName, files, selectedUrls, summaryPrefix = '', outputDir = '', flatOutput = els.flatOutput.checked }) {
   const opts = getDownloadOptions();
   const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const dest = outputDir || opts.outputDir;
@@ -1864,6 +1897,7 @@ async function downloadFiles({ albumUrl, albumName, files, selectedUrls, summary
   startRunStats(files, selectedUrls);
 
   els.summary.className = 'dock-summary';
+  els.summary.title = '';
   els.summary.textContent = opts.skipExisting
     ? `${summaryPrefix}Downloading ${selectedUrls.length} file(s) · skipping complete files on disk`
     : `${summaryPrefix}Downloading ${selectedUrls.length} file(s)…`;
@@ -1882,22 +1916,28 @@ async function downloadFiles({ albumUrl, albumName, files, selectedUrls, summary
   });
 
   state.jobId = jobId;
-  state.lastSave = { albumUrl, outputDir: dest, albumName, nameRules: opts.nameRules, albumDir: '' };
+  state.lastSave = { albumUrl, outputDir: dest, flatOutput, albumName, nameRules: opts.nameRules, albumDir: '' };
   els.stopBtn.disabled = false;
   els.stopBtn.hidden = false;
   try {
+    if (els.globalDuplicates.checked) els.totalLabel.textContent = summaryPrefix + 'Indexing folders…';
     const r = await window.api.downloadAlbum({
       jobId,
       albumUrl,
       albumName,
       outputDir: dest,
+      flatOutput,
       selectedFiles: selectedUrls,
       concurrency: opts.concurrency,
+      globalDuplicates: els.globalDuplicates.checked,
+      duplicateFolders: state.duplicateFolders,
+      duplicateSession: state.duplicateSession,
       skipExisting: opts.skipExisting,
       redownloadMismatch: opts.redownloadMismatch,
       nameRules: opts.nameRules,
       fileMeta,
     });
+    if (r.indexWarnings?.length) toast('Duplicate index incomplete. ' + r.indexWarnings[0], 'warn', 7000);
     if (r.albumDir) state.lastSave.albumDir = r.albumDir;
     return r;
   } finally {
@@ -1984,6 +2024,7 @@ async function startQueue() {
     }
   }
 
+  state.duplicateSession = crypto.randomUUID();
   state.queueRunning = true;
   state.queueStopRequested = false;
   state.downloading = true;
@@ -1993,7 +2034,7 @@ async function startQueue() {
   setQueueOpen(true);
   renderQueue();
 
-  const runTotals = { ok: 0, failed: 0, skipped: 0, albumsOk: 0, albumsFailed: 0 };
+  const runTotals = { duplicates: 0, savedBytes: 0, savedTraffic: 0, ok: 0, failed: 0, skipped: 0, albumsOk: 0, albumsFailed: 0 };
 
   try {
     while (!state.queueStopRequested) {
@@ -2021,7 +2062,7 @@ async function startQueue() {
         const dest = resolveQueueItemOutputDir(item);
         if (!dest) throw new Error('No output folder for this album');
         if (els.skipExisting.checked) {
-          await runLocalScan({ autoSelectMissing: false, outputDir: dest });
+          await runLocalScan({ autoSelectMissing: false, outputDir: dest, flatOutput: !!item.flatOutput });
         }
         const r = await downloadFiles({
           albumUrl: prepared.album.albumUrl,
@@ -2030,6 +2071,7 @@ async function startQueue() {
           selectedUrls: prepared.selectedUrls,
           summaryPrefix: queueAlbumPrefix(),
           outputDir: dest,
+          flatOutput: !!item.flatOutput,
         });
 
         if (r.ok && r.stopped) {
@@ -2053,13 +2095,16 @@ async function startQueue() {
           runTotals.ok += r.count || 0;
           runTotals.failed += r.failed || 0;
           runTotals.skipped += r.skipped || 0;
+          runTotals.duplicates += r.duplicates || 0;
+          runTotals.savedBytes += r.savedBytes || 0;
+          runTotals.savedTraffic += r.savedTraffic || 0;
           runTotals.albumsOk++;
           if (r.failed) {
             toast(`${shownAlbumTitle(item.title, item.url) || 'Album'}: ${r.failed} file(s) failed`, 'warn', 4000);
           }
         }
         if (els.skipExisting.checked) {
-          await runLocalScan({ autoSelectMissing: false, outputDir: dest });
+          await runLocalScan({ autoSelectMissing: false, outputDir: dest, flatOutput: !!item.flatOutput });
         }
       } catch (e) {
         item.status = 'failed';
@@ -2074,6 +2119,7 @@ async function startQueue() {
     }
   } finally {
     const stopped = state.queueStopRequested;
+    state.duplicateSession = '';
     state.queueRunning = false;
     state.queueStopRequested = false;
     state.queueActiveId = '';
@@ -2095,7 +2141,9 @@ async function startQueue() {
         + (runTotals.albumsFailed ? `, ${runTotals.albumsFailed} failed` : '')
         + ` · ${runTotals.ok} file(s)`
         + (runTotals.skipped ? ` (${runTotals.skipped} skipped)` : '')
+        + duplicateSummary(runTotals)
         + (runTotals.failed ? ` · ${runTotals.failed} failed` : '');
+      els.summary.title = els.summary.textContent;
       toast(
         `Queue finished. ${runTotals.albumsOk} album(s) ok, ${runTotals.albumsFailed} failed.`,
         runTotals.albumsFailed || runTotals.failed ? 'warn' : 'ok',
@@ -2219,6 +2267,7 @@ function setSelectedCount() {
   }
 
   els.downloadBtn.disabled = state.downloading || selected === 0 || !state.outputDir;
+  els.flatOutput.disabled = state.downloading;
   updateRetryFailed();
   els.downloadBtn.classList.toggle('is-busy', state.downloading);
   els.downloadLabel.textContent = state.downloading
@@ -2243,11 +2292,12 @@ function localBadge(status) {
   if (status === 'size_mismatch') return { cls: 'local-broken', text: 'Size mismatch' };
   if (status === 'corrupt') return { cls: 'local-broken', text: 'Corrupt' };
   if (status === 'incomplete') return { cls: 'local-broken', text: 'Incomplete' };
+  if (status === 'name_conflict') return { cls: 'local-broken', text: 'Same name' };
   return { cls: 'local-broken', text: status };
 }
 
 function shouldAutoSelect(status) {
-  if (status === 'missing' || status === 'incomplete' || status === 'corrupt') return true;
+  if (status === 'missing' || status === 'incomplete' || status === 'corrupt' || status === 'name_conflict') return true;
   if (status === 'size_mismatch') return !!els.redownloadMismatch.checked;
   return false;
 }
@@ -2374,7 +2424,8 @@ function renderGrid() {
 /** Card badge for a per-file download state. */
 function cardStatus(item) {
   if (item.stage === 'done') return { cls: 'done', text: 'Done' };
-  if (item.stage === 'skipped') return { cls: 'skipped', text: 'Skipped' };
+  if (item.stage === 'checking') return { cls: 'downloading', text: 'Checking…' };
+  if (item.stage === 'skipped') return { cls: 'skipped', text: item.duplicate ? 'Duplicate' : 'Skipped' };
   if (item.stage === 'failed') return { cls: 'failed', text: 'Failed' };
   if (item.stage === 'resolving') return { cls: 'downloading', text: 'Resolving…' };
   if (item.total > 0) return { cls: 'downloading', text: Math.round((item.recv / item.total) * 100) + '%', active: true };
@@ -2410,7 +2461,7 @@ function invalidateLocalScan() {
  * Privacy-first: asks main process to scan only the local album folder.
  * No data is sent to the network for this check.
  */
-async function runLocalScan({ autoSelectMissing = false, outputDir = '' } = {}) {
+async function runLocalScan({ autoSelectMissing = false, outputDir = '', flatOutput = els.flatOutput.checked } = {}) {
   invalidateLocalScan();
   const scanVersion = localScanVersion;
   renderGrid();
@@ -2431,10 +2482,15 @@ async function runLocalScan({ autoSelectMissing = false, outputDir = '' } = {}) 
   updateResetButton();
   els.localScanStatus.replaceChildren(el('span', 'spinner'), document.createTextNode('Scanning local folder…'));
   els.selectMissingBtn.hidden = false;
+  const verifyContent = flatOutput && els.globalDuplicates.checked;
+  els.selectMissingBtn.textContent = verifyContent ? 'Select files to check' : 'Select missing / broken';
+  els.selectMissingBtn.title = verifyContent ? 'Select files to check by content during download' : 'Select only missing or broken local files';
 
   try {
     const r = await window.api.analyzeLocal({
       outputDir: dir,
+      flatOutput,
+      globalDuplicates: els.globalDuplicates.checked,
       albumName: state.album.albumName,
       nameRules: getNameRules(),
       files: state.files.map((f) => ({
@@ -2474,6 +2530,7 @@ async function runLocalScan({ autoSelectMissing = false, outputDir = '' } = {}) 
       chip('warn', broken, 'broken'),
       chip('missing', missing, 'missing'),
     );
+    if (c.name_conflict) els.localScanStatus.appendChild(chip('warn', c.name_conflict, 'same name'));
     if (r.indexSize != null) {
       els.localScanStatus.appendChild(el('span', 'muted-note', `${r.indexSize} files in folder`));
     }
@@ -3345,7 +3402,7 @@ els.selectMissingBtn.addEventListener('click', async () => {
   await runLocalScan({ autoSelectMissing: true });
   const n = state.selected.size;
   toast(
-    n ? `Selected ${n} missing/broken file(s)` : 'Nothing to download — all complete locally',
+    n ? `Selected ${n} file(s) to check or download` : 'Nothing to download — all complete locally',
     n ? 'ok' : 'warn'
   );
 });
@@ -3371,6 +3428,7 @@ els.browseBtn.addEventListener('click', async () => {
   const r = await window.api.pickFolder();
   if (!r.ok) return;
   state.outputDir = r.path;
+  if (!state.downloading) state.lastSave = null;
   setOutputDirLabel(r.path);
   persistSettingsSoon();
   syncQueueFolderInput();
@@ -3381,6 +3439,13 @@ els.browseBtn.addEventListener('click', async () => {
 
 els.openFolderBtn.addEventListener('click', () => openAlbumFolder(shownAlbumFolder()));
 
+els.flatOutput.addEventListener('change', async () => {
+  state.lastSave = null;
+  persistSettingsSoon();
+  updateCipherUi();
+  await runLocalScan({ autoSelectMissing: els.skipExisting.checked });
+});
+
 function setConcurrency(v) {
   els.concurrency.value = String(clampConcurrency(v));
   persistSettingsSoon();
@@ -3390,13 +3455,54 @@ els.concurrency.addEventListener('change', () => setConcurrency(els.concurrency.
 els.concDown.addEventListener('click', () => setConcurrency(clampConcurrency(els.concurrency.value) - 1));
 els.concUp.addEventListener('click', () => setConcurrency(clampConcurrency(els.concurrency.value) + 1));
 
+function duplicateSummary(result) {
+  if (!result.duplicates) return '';
+  const traffic = result.savedTraffic > 0 ? fmtBytes(result.savedTraffic) : '0 B';
+  return ` · ${result.duplicates} global duplicates · ${fmtBytes(result.savedBytes)} disk / ~${traffic} traffic saved`;
+}
+
+function renderDuplicateFolders() {
+  els.duplicateOptions.hidden = !els.globalDuplicates.checked;
+  els.duplicateFolders.replaceChildren();
+  for (const folder of state.duplicateFolders) {
+    const row = el('div', 'setting-row');
+    const label = el('div', 'setting-text');
+    label.appendChild(el('span', '', folder));
+    const remove = el('button', 'btn btn-sm', 'Remove');
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      state.duplicateFolders = state.duplicateFolders.filter(value => value !== folder);
+      renderDuplicateFolders();
+      persistSettingsSoon();
+    });
+    row.append(label, remove);
+    els.duplicateFolders.appendChild(row);
+  }
+}
+
+els.globalDuplicates.addEventListener('change', () => {
+  renderDuplicateFolders();
+  persistSettingsSoon();
+  if (els.flatOutput.checked && els.skipExisting.checked && !state.downloading) {
+    runLocalScan({ autoSelectMissing: true });
+  }
+});
+
+els.addDuplicateFolder.addEventListener('click', async () => {
+  const result = await window.api.pickFolder();
+  if (!result.ok || state.duplicateFolders.includes(result.path)) return;
+  state.duplicateFolders.push(result.path);
+  renderDuplicateFolders();
+  persistSettingsSoon();
+});
+
 els.skipExisting.addEventListener('change', async () => {
   persistSettingsSoon();
   updateMismatchUi();
   if (els.skipExisting.checked) {
     await runLocalScan({ autoSelectMissing: true });
     if (state.localStatus.size) {
-      toast('Disk checked — selected missing and broken files only', 'ok');
+      toast('Disk checked — selected files to check or download', 'ok');
     }
   } else {
     invalidateLocalScan();
@@ -3532,8 +3638,10 @@ async function runSelectedDownload(selectedUrls) {
       els.summary.textContent =
         (r.stopped ? 'Stopped' : 'Done') + ` · ${got} downloaded`
         + (skipped ? ` · ${skipped} skipped` : '')
+        + duplicateSummary(r)
         + (r.failed ? ` · ${r.failed} failed` + (r.failedLog ? ' (see errors.log)' : '') : '')
         + (r.stopped ? ' · partial files resume next time' : '');
+      els.summary.title = els.summary.textContent;
       toast(
         r.stopped
           ? `Stopped. ${got} downloaded; partial files resume next time.`
@@ -3601,6 +3709,10 @@ function updateFileProgress(data) {
   if (stage === 'resolving') {
     item.stage = 'resolving';
     if (statusEl) { statusEl.className = 'status downloading'; statusEl.textContent = 'Resolving…'; }
+  } else if (stage === 'checking') {
+    item.stage = 'checking';
+    item.fileName = data.fileName;
+    if (statusEl) statusEl.textContent = 'Checking…';
   } else if (stage === 'downloading') {
     item.stage = 'downloading';
     item.fileName = data.fileName || item.fileName;
@@ -3634,10 +3746,12 @@ function updateFileProgress(data) {
     if (statusEl) { statusEl.className = 'status downloading'; statusEl.textContent = stage === 'waiting' ? 'Waiting…' : 'Retrying…'; }
   } else if (stage === 'skipped') {
     item.stage = 'skipped';
+    item.duplicate = data.duplicate;
+    item.skipReason = data.duplicate ? data.reason : 'Already complete';
     item.fileName = data.fileName || item.fileName;
     run.bytesPlanned -= expected;
     if (!expected) run.unknownSizes--;
-    if (statusEl) { statusEl.className = 'status skipped'; statusEl.textContent = 'Skipped'; }
+    if (statusEl) { statusEl.className = 'status skipped'; statusEl.textContent = item.duplicate ? 'Duplicate' : 'Skipped'; }
   } else if (stage === 'done') {
     item.stage = 'done';
     card?.classList.remove('is-active');
@@ -3665,7 +3779,7 @@ function updateFileProgress(data) {
     row.querySelector('.fp-meta').textContent = item.note ? item.note : item.stage === 'done'
       ? 'Done'
       : item.stage === 'skipped'
-        ? 'Already complete'
+        ? item.skipReason
         : item.stage === 'failed'
           ? 'Failed'
           : item.total > 0
@@ -3809,6 +3923,7 @@ els.queueStopBtn.addEventListener('click', () => requestStopQueue());
 els.queueClearDoneBtn.addEventListener('click', () => clearFinishedQueue());
 els.queueUrls.addEventListener('input', () => updateQueueRunStatus());
 els.queueBrowseBtn.addEventListener('click', () => pickQueueDefaultFolder());
+els.queueFlatOutput.addEventListener('change', persistSettingsSoon);
 els.queueMoveAllBtn.addEventListener('click', () => moveAllWaitingToFolder());
 
 els.bmForm.addEventListener('submit', async (e) => {
@@ -3879,6 +3994,8 @@ async function init() {
   const s = r.settings || {};
   applyTheme(s.theme || document.documentElement.dataset.theme, { persist: false });
   state.outputDir = s.outputDir || '';
+  els.flatOutput.checked = !!s.flatOutput;
+  els.queueFlatOutput.checked = !!s.queueFlatOutput;
   setOutputDirLabel(state.outputDir);
   state.queueOutputDir = s.queueOutputDir || '';
   syncQueueFolderInput();
@@ -3888,6 +4005,9 @@ async function init() {
   els.setProxy.value = s.proxy || '';
   els.setMaintenance.value = s.maintenanceStrategy === 'skip' ? 'skip' : 'backoff';
   els.setDiskCheck.checked = s.diskCheck !== false;
+  els.globalDuplicates.checked = !!s.globalDuplicates;
+  state.duplicateFolders = Array.isArray(s.duplicateFolders) ? s.duplicateFolders : [];
+  renderDuplicateFolders();
   els.skipExisting.checked = !!s.skipExisting;
   els.redownloadMismatch.checked = s.redownloadMismatch !== false;
   els.cipherEnabled.checked = !!s.cipherEnabled;

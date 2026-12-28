@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import cliProgress from 'cli-progress';
 import { filenameFromResponse, sanitize } from './parser.js';
-import { checkDestFile } from './local-index.js';
-import { cipherAlbumName } from './name-cipher.js';
+import { albumOutputPath, checkDestFile } from './local-index.js';
 import { filenameFromUrl, runDownloadWith } from './run-core.js';
 import {
   downloadClient,
@@ -61,6 +61,8 @@ const NON_HTML_EXT = /\.(?:html?|json|txt|xml)$/i;
 async function downloadFile({
   url,
   dest,
+  flatOutput = false,
+  sourceKey = url,
   referer,
   onProgress,
   onRetry,
@@ -69,14 +71,18 @@ async function downloadFile({
   retryBaseMs = 800,
   expectedSize = 0,
 }) {
+  // A shared folder can contain interrupted downloads of different URLs with the same name.
+  const tmp = flatOutput
+    ? path.join(path.dirname(dest), `.bunkr-${createHash('sha256').update(sourceKey).digest('hex')}.part`)
+    : dest + '.part';
   return retry(
-    () => attemptDownload({ url, dest, referer, onProgress, signal, expectedSize }),
+    () => attemptDownload({ url, dest, tmp, flatOutput, referer, onProgress, signal, expectedSize }),
     { max: maxRetries, baseMs: retryBaseMs, signal, onRetry }
   );
 }
 
-async function attemptDownload({ url, dest, referer, onProgress, signal, expectedSize }, allowRange = true) {
-  const tmp = dest + '.part';
+async function attemptDownload(options, allowRange = true) {
+  const { url, dest, tmp, flatOutput, referer, onProgress, signal, expectedSize } = options;
   let existing = allowRange ? await sizeOf(tmp) : 0;
   if (!allowRange) await fsp.unlink(tmp).catch(() => {});
   if (existing > 0 && expectedSize > 0 && existing > expectedSize) {
@@ -97,8 +103,8 @@ async function attemptDownload({ url, dest, referer, onProgress, signal, expecte
     if (e.response?.status === 416) {
       const total = Number(/\/(\d+)\s*$/.exec(e.response.headers?.['content-range'] || '')?.[1] || 0);
       try { e.response.data?.destroy?.(); } catch { /* ignore */ }
-      if (existing > 0 && total === existing) return finalizeDownload(tmp, dest, url, null);
-      return attemptDownload({ url, dest, referer, onProgress, signal, expectedSize }, false);
+      if (existing > 0 && total === existing) return finalizeDownload(tmp, dest, url, null, null, flatOutput);
+      return attemptDownload(options, false);
     }
     throw toHttpError(e, url);
   }
@@ -116,7 +122,7 @@ async function attemptDownload({ url, dest, referer, onProgress, signal, expecte
     const start = Number(/bytes\s+(\d+)-/i.exec(response.headers['content-range'] || '')?.[1]);
     if (start !== existing) {
       stream.destroy();
-      return attemptDownload({ url, dest, referer, onProgress, signal, expectedSize }, false);
+      return attemptDownload(options, false);
     }
     append = true;
   } else {
@@ -138,10 +144,10 @@ async function attemptDownload({ url, dest, referer, onProgress, signal, expecte
   // On error or abort the .part stays on disk so the next attempt can resume it.
   await pipeline(...stages, { signal });
 
-  return finalizeDownload(tmp, dest, url, total, response);
+  return finalizeDownload(tmp, dest, url, total, response, flatOutput);
 }
 
-async function finalizeDownload(tmp, dest, url, total, response) {
+async function finalizeDownload(tmp, dest, url, total, response, flatOutput) {
   const size = await sizeOf(tmp);
   if (total > 0 && size < total) {
     throw retryable(`Incomplete download: got ${size} of ${total} bytes (${url})`);
@@ -156,10 +162,34 @@ async function finalizeDownload(tmp, dest, url, total, response) {
     finalName = sanitize(response ? filenameFromResponse(response, url) : filenameFromUrl(url)) || 'unknown';
   }
   const finalDest = path.join(path.dirname(dest), finalName);
+  if (flatOutput) return placeWithoutOverwrite(tmp, finalDest);
   // Replace any previous broken copy
   await fsp.unlink(finalDest).catch(() => {});
   await fsp.rename(tmp, finalDest);
   return finalDest;
+}
+
+/** Publish a complete file under a free name without replacing another filesystem entry. */
+async function placeWithoutOverwrite(tmp, dest) {
+  const ext = path.extname(dest);
+  const stem = ext ? dest.slice(0, -ext.length) : dest;
+  for (let n = 0; ; n++) {
+    const candidate = n ? `${stem} (${n})${ext}` : dest;
+    try {
+      try {
+        await fsp.link(tmp, candidate);
+      } catch (error) {
+        // FAT/exFAT and some network folders do not support hard links.
+        if (!['EPERM', 'ENOSYS', 'ENOTSUP', 'EXDEV', 'EACCES'].includes(error.code)) throw error;
+        await fsp.copyFile(tmp, candidate, fs.constants.COPYFILE_EXCL);
+      }
+    } catch (error) {
+      if (error.code === 'EEXIST' || error.code === 'EISDIR') continue;
+      throw error;
+    }
+    await fsp.unlink(tmp);
+    return candidate;
+  }
 }
 
 /** Node file-system side of the shared runner (run-core.js). */
@@ -193,9 +223,11 @@ export function runDownload(opts) {
 export async function downloadAlbum({
   album,
   outputDir,
+  flatOutput = false,
   concurrency,
   filterFn,
   logger,
+  duplicates,
   skipExisting = false,
   checkMagic = true,
   redownloadMismatch = true,
@@ -205,7 +237,7 @@ export async function downloadAlbum({
   signal,
 }) {
   ensureDir(outputDir);
-  const albumDir = path.join(outputDir, cipherAlbumName(album.albumName, nameRules));
+  const albumDir = albumOutputPath(outputDir, album.albumName, nameRules, flatOutput);
 
   let files = album.files;
   if (filterFn) files = files.filter((f) => filterFn(f));
@@ -277,11 +309,13 @@ export async function downloadAlbum({
   try {
     return await runDownload({
       albumDir,
+      flatOutput,
       albumUrl: album.albumUrl,
       files,
       concurrency,
       onEvent,
       signal,
+      duplicates,
       skipExisting,
       checkMagic,
       redownloadMismatch,

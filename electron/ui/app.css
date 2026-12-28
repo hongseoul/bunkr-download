@@ -1533,6 +1533,8 @@ select { padding-right: 28px; appearance: none; cursor: pointer; }
   text-transform: uppercase;
   color: var(--text-muted);
 }
+#duplicateFolders .setting-row { margin-top: 10px; }
+#duplicateFolders .setting-text { overflow-wrap: anywhere; min-width: 0; }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .setting-text { display: flex; flex-direction: column; gap: 3px; }
 .setting-text strong { font-weight: 600; font-size: 13.5px; }
